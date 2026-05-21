@@ -1,21 +1,93 @@
-# Cronvex
+# OpenPeec
 
-Send http requests on a periodic schedule.
+OpenPeec is a local-first AI visibility and citation-quality monitor for SEO
+and content teams. It tracks prompts, provider runs, cited sources, and entity
+visibility so marketers can understand how their brand appears in AI-generated
+answers.
 
-This is an implementation of a http webhook-calling cron service running on
-[Convex](https://convex.dev). Cronvex was originally built as a demo of
-userspace crons before these were turned into a standalone Convex component.
+## One-command local stack
 
-A user space cron, as opposed to the built-in crons that come by default with
-Convex, allow declaration of crons at runtime. The built-in crons in Convex can
-only be defined statically, in a file called `crons.ts`.
+Prerequisites:
 
-If you're looking at this project you might be interested in the [Convex crons
-component](https://www.npmjs.com/package/@convex-dev/crons).
+- Docker Desktop with Compose v2
+- A host Codex login if you want prompt generation through the Compose stack:
+  run `codex` once so `~/.codex/auth.json` exists
 
-This project is described in more detail in the blog post [Cron Jobs in User
-Space](https://stack.convex.dev/cron-jobs).
+Then run:
 
-![cronvex.com screenshot](https://cronvex.com/thumbnail.png)
+```sh
+pnpm doctor
+docker compose up --build
+```
 
-See [http://cronvex.com](http://cronvex.com) for a free hosted version of this service.
+The full Compose stack starts:
+
+- Dashboard: http://localhost:5999
+- Local Convex API: http://localhost:3212
+- Local Convex site: http://localhost:3213
+- Codex bridge: http://localhost:8081
+- Camoufox queue worker and prompt-generation worker
+
+The app is intentionally wired so the containerized prompt-generation worker
+uses the containerized Codex bridge. Host `AI_BASE_URL` values do not leak into
+Compose.
+
+## Local development without Docker
+
+```sh
+corepack enable
+corepack prepare pnpm@11.1.0 --activate
+pnpm install
+pnpm dev
+```
+
+Useful scripts:
+
+- `pnpm doctor` checks Node, pnpm, Docker Compose, Compose config, and Codex auth.
+- `pnpm dev` runs local Convex, Vite, the queue worker, and prompt generation.
+- `pnpm docker:dev` is the package-script alias for `docker compose up --build`.
+- `pnpm check:local` runs format, typecheck, lint, and Vitest.
+- `pnpm check:ci` adds the static Playwright e2e smoke suite.
+- `pnpm test:e2e:vite-only` runs e2e tests without starting live Convex.
+
+## Environment
+
+Copy `.env.example` only when you need overrides. Defaults are local-first:
+
+- `VITE_CONVEX_URL=http://127.0.0.1:3210` for non-Docker dev.
+- Compose sets `VITE_CONVEX_URL=http://backend:3212` inside containers.
+- `CODEX_BRIDGE_MODEL` and `CODEX_BRIDGE_REASONING` control prompt generation.
+- `PEEC_RUN_INGEST_KEY` can require signed runner ingestion.
+- `E2E_FRONTEND_PORT` can move Playwright smoke tests off port `5999` when a
+  local Compose stack is already running.
+
+## CI and delivery
+
+GitHub Actions are in `.github/workflows`:
+
+- `ci.yml` runs formatting, typechecking, linting, Vitest, static Playwright e2e,
+  and production build on every PR and `main` push.
+- The CI build uploads `dist` as a short-lived artifact so every green run has a
+  deployable bundle.
+- `codex-review.yml` runs an automated Codex PR review when `OPENAI_API_KEY` is
+  configured as a repository secret. Optional repository variables:
+  `CODEX_REVIEW_MODEL` and `CODEX_REVIEW_EFFORT`.
+
+Dependabot is configured for npm and GitHub Actions updates in
+`.github/dependabot.yml`.
+
+## Codex hooks
+
+Repo-local hooks live in `.codex/hooks.json`. The `Stop` hook runs
+`.codex/hooks/stop-review.mjs`, which checks changed code with:
+
+```sh
+pnpm format:check
+pnpm typecheck
+pnpm lint
+pnpm test:once
+```
+
+Codex requires project-local hooks to be reviewed and trusted. Use `/hooks` in
+Codex to inspect and enable them. Set `OPENPEEC_CODEX_REVIEW_HOOK=0` to skip
+the local review gate for a session.

@@ -74,22 +74,29 @@ function normalizeCamoufoxOptions(rawOptions = {}) {
   return options;
 }
 
+function homeDir() {
+  return process.env.HOME ?? process.env.USERPROFILE ?? null;
+}
+
+function venvPythonPath(venvDir) {
+  return process.platform === "win32"
+    ? path.join(venvDir, "Scripts", "python.exe")
+    : path.join(venvDir, "bin", "python");
+}
+
 export function resolveCamoufoxPython(browserOptions = {}) {
-  const projectCamoufoxPython = path.join(
-    RUNNER_DIR,
-    ".venv-camoufox",
-    "bin",
-    "python"
+  const home = homeDir();
+  const projectCamoufoxPython = venvPythonPath(
+    path.join(RUNNER_DIR, ".venv-camoufox")
   );
-  const localPython312 = process.env.HOME
-    ? path.join(process.env.HOME, ".local/bin/python3.12")
-    : null;
-  const bundledCodexPython = process.env.HOME
+  const localPython312 = home ? path.join(home, ".local/bin/python3.12") : null;
+  const bundledCodexPython = home
     ? path.join(
-        process.env.HOME,
+        home,
         ".cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3"
       )
     : null;
+  const systemPython = process.platform === "win32" ? "python" : "python3";
   return (
     browserOptions.camoufox?.python ??
     process.env.CAMOUFOX_PYTHON ??
@@ -99,7 +106,7 @@ export function resolveCamoufoxPython(browserOptions = {}) {
     (bundledCodexPython && fs.existsSync(bundledCodexPython)
       ? bundledCodexPython
       : null) ??
-    "python3"
+    systemPython
   );
 }
 

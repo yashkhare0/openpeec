@@ -58,7 +58,7 @@ type TrackedKind = "brand" | "competitor" | "product" | "feature" | "other";
 type GenerationStatus = "queued" | "running" | "success" | "failed";
 type BrowserEngine = "camoufox" | "nodriver" | "playwright";
 
-type EntityRow = {
+export type EntityRow = {
   _id: Id<"trackedEntities">;
   name: string;
   slug: string;
@@ -90,7 +90,7 @@ type EntityRow = {
   };
 };
 
-type EntityMentionRow = {
+export type EntityMentionRow = {
   promptRunId: Id<"promptRuns">;
   entityId?: Id<"trackedEntities">;
   name: string;
@@ -159,6 +159,7 @@ type EntitiesPageProps = {
     browserEngine?: BrowserEngine;
   }) => Promise<{ queuedCount: number }>;
   onOpenPromptsForEntity: (entity: EntityRow) => void;
+  onOpenEntity: (entity: EntityRow) => void;
   onOpenRun: (runId: Id<"promptRuns">) => void;
 };
 
@@ -400,6 +401,7 @@ export function EntitiesPage({
   onQueueEntityPromptGeneration,
   onTriggerEntityPromptsNow,
   onOpenPromptsForEntity,
+  onOpenEntity,
   onOpenRun,
 }: EntitiesPageProps) {
   const [createOpen, setCreateOpen] = useState(false);
@@ -558,7 +560,10 @@ export function EntitiesPage({
                         className="border-b pb-4 last:border-b-0 last:pb-0"
                       >
                         <div className="flex items-start justify-between gap-3">
-                          <EntityMeta entity={entity} />
+                          <EntityMeta
+                            entity={entity}
+                            onOpen={() => onOpenEntity(entity)}
+                          />
                           <EntityActions
                             entity={entity}
                             onOpenPrompts={() => onOpenPromptsForEntity(entity)}
@@ -597,7 +602,10 @@ export function EntitiesPage({
                       {filteredEntities.map((entity) => (
                         <TableRow key={String(entity._id)}>
                           <TableCell className="min-w-[150px]">
-                            <EntityMeta entity={entity} />
+                            <EntityMeta
+                              entity={entity}
+                              onOpen={() => onOpenEntity(entity)}
+                            />
                           </TableCell>
                           <TableCell className="min-w-[120px]">
                             <EntityPromptSummary entity={entity} />
@@ -737,11 +745,27 @@ function SummaryStat({ label, value }: { label: string; value: string }) {
   );
 }
 
-function EntityMeta({ entity }: { entity: EntityRow }) {
+function EntityMeta({
+  entity,
+  onOpen,
+}: {
+  entity: EntityRow;
+  onOpen?: () => void;
+}) {
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <div className="flex items-center gap-2">
-        <span className="truncate font-medium">{entity.name}</span>
+        {onOpen ? (
+          <button
+            type="button"
+            onClick={onOpen}
+            className="focus-visible:ring-ring truncate rounded-sm text-left font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none"
+          >
+            {entity.name}
+          </button>
+        ) : (
+          <span className="truncate font-medium">{entity.name}</span>
+        )}
         <Badge variant={entity.active ? "default" : "secondary"}>
           {entity.active ? "Active" : "Paused"}
         </Badge>

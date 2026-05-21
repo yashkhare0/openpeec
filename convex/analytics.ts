@@ -122,6 +122,9 @@ type PromptSentimentLens = NonNullable<PromptDoc["sentimentLens"]>;
 type PromptGeneratedBy = NonNullable<PromptDoc["generatedBy"]>;
 
 const crons = new Crons(components.crons);
+const MAX_STORED_RESPONSE_TEXT_CHARS = 24_000;
+const RESPONSE_TEXT_TRUNCATED_WARNING =
+  "Response text was truncated before storage because it exceeded 24000 characters.";
 const RUNNABLE_PROVIDER_SLUGS = new Set([
   "openai",
   "google-ai-mode",
@@ -1237,6 +1240,22 @@ function uniqueStrings(values: Array<string | undefined>): string[] {
   ];
 }
 
+function truncateStoredResponseText(value: string | undefined): {
+  value: string | undefined;
+  truncated: boolean;
+} {
+  if (value === undefined) {
+    return { value, truncated: false };
+  }
+  if (value.length <= MAX_STORED_RESPONSE_TEXT_CHARS) {
+    return { value, truncated: false };
+  }
+  return {
+    value: `${value.slice(0, MAX_STORED_RESPONSE_TEXT_CHARS - 3)}...`,
+    truncated: true,
+  };
+}
+
 function tokenSet(input: string | undefined): Set<string> {
   return new Set(
     normalizeAnalysisText(input)
@@ -1778,18 +1797,114 @@ export const queueEntityPromptGeneration = mutation({
   },
 });
 
+async function recoverStaleEntityPromptGenerationDocs(
+  ctx: MutationCtx,
+  args: {
+    olderThanMs?: number;
+    runner?: string;
+    error?: string;
+  }
+) {
+  const thresholdMs = Math.max(
+    60_000,
+    Math.floor(args.olderThanMs ?? 15 * 60_000)
+  );
+  const cutoff = Date.now() - thresholdMs;
+  const runningGenerations = await ctx.db
+    .query("entityPromptGenerationRuns")
+    .withIndex("status_queuedAt", (q) => q.eq("status", "running"))
+    .collect();
+  const staleGenerations = runningGenerations.filter(
+    (generation) =>
+      (generation.lastHeartbeatAt ??
+        generation.startedAt ??
+        generation.queuedAt) <= cutoff
+  );
+  const staleGenerationIds = new Set(
+    staleGenerations.map((generation) => generation._id)
+  );
+  const activeGenerations = runningGenerations.filter(
+    (generation) => !staleGenerationIds.has(generation._id)
+  );
+
+  if (staleGenerations.length > 0) {
+    const now = Date.now();
+    const error =
+      normalizeOptionalString(args.error) ??
+      "Recovered stale prompt curation job after worker interruption.";
+    const runner = normalizeOptionalString(args.runner);
+
+    await Promise.all(
+      staleGenerations.map((generation) =>
+        ctx.db.patch(generation._id, {
+          status: "failed",
+          finishedAt: now,
+          runner: runner ?? generation.runner,
+          error,
+          warnings: uniqueStrings([...(generation.warnings ?? []), error]),
+        })
+      )
+    );
+  }
+
+  return {
+    activeGenerations,
+    recoveredCount: staleGenerations.length,
+  };
+}
+
+export const recoverStaleEntityPromptGenerations = mutation({
+  args: {
+    olderThanMs: v.optional(v.float64()),
+    runner: v.optional(v.string()),
+    error: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const result = await recoverStaleEntityPromptGenerationDocs(ctx, args);
+    return { recoveredCount: result.recoveredCount };
+  },
+});
+
+export const heartbeatEntityPromptGeneration = mutation({
+  args: {
+    generationId: v.id("entityPromptGenerationRuns"),
+    runner: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const generation = await ctx.db.get(args.generationId);
+    if (!generation) {
+      return { ok: false, status: "missing" };
+    }
+    if (generation.status !== "running") {
+      return { ok: false, status: generation.status };
+    }
+
+    const runner = normalizeOptionalString(args.runner);
+    if (runner && generation.runner && generation.runner !== runner) {
+      return { ok: false, status: "runner_mismatch" };
+    }
+
+    await ctx.db.patch(args.generationId, {
+      lastHeartbeatAt: Date.now(),
+    });
+    return { ok: true, status: "running" };
+  },
+});
+
 export const claimNextEntityPromptGeneration = mutation({
   args: {
     runner: v.string(),
     maxConcurrent: v.optional(v.float64()),
+    staleThresholdMs: v.optional(v.float64()),
   },
   handler: async (ctx, args) => {
     const maxConcurrent = clamp(Math.floor(args.maxConcurrent ?? 1), 1, 10);
-    const running = await ctx.db
-      .query("entityPromptGenerationRuns")
-      .withIndex("status_queuedAt", (q) => q.eq("status", "running"))
-      .collect();
-    if (running.length >= maxConcurrent) {
+    const recovery = await recoverStaleEntityPromptGenerationDocs(ctx, {
+      olderThanMs: args.staleThresholdMs,
+      runner: args.runner,
+      error: "Recovered stale prompt curation job before claiming queued work.",
+    });
+    if (recovery.activeGenerations.length >= maxConcurrent) {
       return null;
     }
 
@@ -1814,9 +1929,11 @@ export const claimNextEntityPromptGeneration = mutation({
       return null;
     }
 
+    const now = Date.now();
     await ctx.db.patch(generation._id, {
       status: "running",
-      startedAt: Date.now(),
+      startedAt: now,
+      lastHeartbeatAt: now,
       runner: args.runner.trim(),
     });
 
@@ -2628,24 +2745,6 @@ export const triggerPromptJob = internalMutation({
   },
 });
 
-/** Docker Compose: schedule legacy promptRuns excerpt backfill (anonymous local Convex only). */
-export const requestKickPromptRunExcerptBackfill = mutation({
-  args: {},
-  handler: async (ctx) => {
-    if (process.env.CONVEX_AGENT_MODE !== "anonymous") {
-      throw new Error(
-        "requestKickPromptRunExcerptBackfill runs only when CONVEX_AGENT_MODE=anonymous (local Convex)."
-      );
-    }
-    await ctx.scheduler.runAfter(
-      0,
-      internal.migrations.kickPromptRunExcerptBackfill,
-      {}
-    );
-    return { ok: true };
-  },
-});
-
 export const getQueueStatus = query({
   handler: async (ctx) => {
     const [queuedRuns, runningRuns, recentRuns] = await Promise.all([
@@ -3070,6 +3169,10 @@ export const completePromptRun = mutation({
       ...(run.warnings ?? []),
       ...(args.warnings ?? []),
     ]);
+    const storedResponseText = truncateStoredResponseText(args.responseText);
+    const storedWarnings = storedResponseText.truncated
+      ? uniqueStrings([...mergedWarnings, RESPONSE_TEXT_TRUNCATED_WARNING])
+      : mergedWarnings;
 
     const existingCitations = await ctx.db
       .query("citations")
@@ -3085,7 +3188,7 @@ export const completePromptRun = mutation({
         status: args.status,
         finishedAt: args.finishedAt,
         latencyMs: args.latencyMs,
-        responseText: args.responseText,
+        responseText: storedResponseText.value,
         responseSummary: args.responseSummary,
         visibilityScore: shouldPersistCitations
           ? (args.visibilityScore ?? derivedVisibility)
@@ -3107,7 +3210,7 @@ export const completePromptRun = mutation({
         evidencePath: args.evidencePath,
         output: args.output,
         model: args.model,
-        warnings: mergedWarnings.length ? mergedWarnings : undefined,
+        warnings: storedWarnings.length ? storedWarnings : undefined,
         runner: args.runner ?? run.runner,
         browserEngine: args.browserEngine ?? run.browserEngine,
         sessionMode: args.sessionMode ?? run.sessionMode,
@@ -3123,7 +3226,7 @@ export const completePromptRun = mutation({
       const mentions = await replaceRunEntityMentions(
         ctx,
         args.runId,
-        args.responseText ??
+        storedResponseText.value ??
           run.responseText ??
           args.responseSummary ??
           run.responseSummary,
@@ -3975,6 +4078,14 @@ export const ingestPromptRun = mutation({
       }
     }
 
+    const storedResponseText = truncateStoredResponseText(args.responseText);
+    const storedWarnings = storedResponseText.truncated
+      ? uniqueStrings([
+          ...(args.warnings ?? []),
+          RESPONSE_TEXT_TRUNCATED_WARNING,
+        ])
+      : args.warnings;
+
     const runId = await ctx.db.insert("promptRuns", {
       runGroupQueuedAt: args.startedAt,
       promptId: args.promptId,
@@ -3986,7 +4097,7 @@ export const ingestPromptRun = mutation({
       startedAt: args.startedAt,
       finishedAt: args.finishedAt,
       latencyMs: args.latencyMs,
-      responseText: args.responseText,
+      responseText: storedResponseText.value,
       responseSummary: args.responseSummary,
       visibilityScore: shouldPersistCitations
         ? (args.visibilityScore ?? derivedVisibility)
@@ -4008,7 +4119,7 @@ export const ingestPromptRun = mutation({
       evidencePath: args.evidencePath,
       output: args.output,
       model: args.model,
-      warnings: args.warnings,
+      warnings: storedWarnings,
       browserEngine: args.browserEngine,
       ingestId: args.ingestId?.trim(),
     });
@@ -4023,7 +4134,7 @@ export const ingestPromptRun = mutation({
       const mentions = await replaceRunEntityMentions(
         ctx,
         runId,
-        args.responseText ?? args.responseSummary,
+        storedResponseText.value ?? args.responseSummary,
         persistedCitations
       );
       await queueRunMentionAnalysis(ctx, runId, mentions.length);

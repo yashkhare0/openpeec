@@ -71,6 +71,14 @@ process.stdin.on("end", () => {
 
   await fsp.writeFile(codexPath, script, "utf8");
   await fsp.chmod(codexPath, 0o755);
+
+  if (process.platform === "win32") {
+    await fsp.writeFile(
+      path.join(binDir, "codex.cmd"),
+      '@echo off\r\nnode "%~dp0codex" %*\r\n',
+      "utf8"
+    );
+  }
 }
 
 async function waitForHealth(port: number) {
@@ -123,7 +131,13 @@ test("Codex bridge serves the OpenAI-compatible API", async () => {
   await writeFakeCodexCli(binDir, argsLogPath);
 
   try {
-    child = spawn("pnpm", ["exec", "tsx", "src/cli/codex-bridge-start.ts"], {
+    const tsxCli = path.join(
+      path.dirname(fileURLToPath(import.meta.resolve("tsx/package.json"))),
+      "dist",
+      "cli.mjs"
+    );
+
+    child = spawn(process.execPath, [tsxCli, "src/cli/codex-bridge-start.ts"], {
       cwd: repoRoot,
       env: {
         ...process.env,

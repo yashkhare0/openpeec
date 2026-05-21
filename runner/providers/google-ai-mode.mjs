@@ -109,8 +109,7 @@ async function snapshotGoogleAiModeState(page, config) {
       const searching = matchAny(normalizedMain, searchingMarkers);
       const finishedDisclaimer = matchAny(normalizedMain, doneMarkers);
       const ready =
-        explicitReady ||
-        (finishedDisclaimer && !searching && hasPromptHeading);
+        explicitReady || (finishedDisclaimer && !searching && hasPromptHeading);
 
       return {
         url: window.location.href,

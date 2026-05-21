@@ -4,15 +4,14 @@ import path from "node:path";
 import process from "node:process";
 
 function candidateBootstrapPython() {
-  const localPython312 = process.env.HOME
-    ? path.join(process.env.HOME, ".local/bin/python3.12")
-    : null;
+  const home = process.env.HOME ?? process.env.USERPROFILE;
+  const localPython312 = home ? path.join(home, ".local/bin/python3.12") : null;
   return (
     process.env.OPENPEEC_NODRIVER_BOOTSTRAP_PYTHON ??
     process.env.OPENPEEC_NODRIVER_PYTHON ??
     process.env.NODRIVER_PYTHON ??
     (localPython312 && fs.existsSync(localPython312) ? localPython312 : null) ??
-    "python3"
+    (process.platform === "win32" ? "python" : "python3")
   );
 }
 
@@ -39,7 +38,10 @@ function run(command, args) {
 }
 
 const venvDir = path.resolve(process.cwd(), "runner/.venv-nodriver");
-const venvPython = path.join(venvDir, "bin/python");
+const venvPython =
+  process.platform === "win32"
+    ? path.join(venvDir, "Scripts", "python.exe")
+    : path.join(venvDir, "bin", "python");
 
 try {
   if (!fs.existsSync(venvPython)) {

@@ -56,7 +56,7 @@
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
   --height-chart-sm: 15.625rem; /* 250px - compact trend strip */
-  --height-chart-md: 17.5rem;   /* 280px - prompt/response detail panels */
+  --height-chart-md: 17.5rem; /* 280px - prompt/response detail panels */
   --tracking-eyebrow: 0.18em;
   --font-size-eyebrow: 0.6875rem;
   --font-sans:
@@ -209,8 +209,7 @@
    of the dashboard.
    ============================================================ */
 body .openpeec-tour {
-  --djs-font-family:
-    "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --djs-font-family: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   background-color: var(--popover);
   color: var(--popover-foreground);
   border: 1px solid var(--border);

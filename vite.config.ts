@@ -177,7 +177,9 @@ function localProviderSessionApi(): Plugin {
 /** Docker Desktop bind mounts + Convex codegen bursts can restart Vite during dep-scan; poll and debounce file events there */
 const inDocker = fs.existsSync("/.dockerenv");
 
-const dockerWatchIgnored = inDocker ? (["**/.env.local", "**/.env.*.local"] as const) : [];
+const dockerWatchIgnored = inDocker
+  ? (["**/.env.local", "**/.env.*.local"] as const)
+  : [];
 
 // https://vitejs.dev/config/
 export default defineConfig({

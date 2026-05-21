@@ -17,10 +17,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import {
-  statusTone as toneClass,
-  type StatusTone,
-} from "@/lib/statusTone";
+import { statusTone as toneClass, type StatusTone } from "@/lib/statusTone";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { clickableTableRowClassName } from "./components/InfoTooltip";
 import { InlineEmpty } from "./components/EmptyState";

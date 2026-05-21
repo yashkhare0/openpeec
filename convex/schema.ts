@@ -384,6 +384,7 @@ export default defineSchema({
     status: vPromptGenerationStatus,
     queuedAt: v.float64(),
     startedAt: v.optional(v.float64()),
+    lastHeartbeatAt: v.optional(v.float64()),
     finishedAt: v.optional(v.float64()),
     runner: v.optional(v.string()),
     model: v.optional(v.string()),

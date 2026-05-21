@@ -26,12 +26,7 @@
  * Add new tones by extending the StatusTone union and the three records.
  */
 
-export type StatusTone =
-  | "success"
-  | "warning"
-  | "danger"
-  | "info"
-  | "neutral";
+export type StatusTone = "success" | "warning" | "danger" | "info" | "neutral";
 
 const SOLID_BG: Record<StatusTone, string> = {
   success: "bg-success text-success-foreground",
@@ -42,8 +37,7 @@ const SOLID_BG: Record<StatusTone, string> = {
 };
 
 const SUBTLE_BG: Record<StatusTone, string> = {
-  success:
-    "bg-success/10 text-success border-success/20 dark:text-success",
+  success: "bg-success/10 text-success border-success/20 dark:text-success",
   warning:
     "bg-warning/15 text-warning-foreground border-warning/25 dark:text-warning",
   danger:

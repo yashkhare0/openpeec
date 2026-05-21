@@ -691,9 +691,7 @@ export async function prepareOpenAiSourcesSheet(page, config) {
   // (footnote section), NOT inside the message container — so we look it up
   // at page level and pick the LAST visible match, which corresponds to the
   // most recent turn.
-  const button = page
-    .locator('button[aria-label="Sources"]:visible')
-    .last();
+  const button = page.locator('button[aria-label="Sources"]:visible').last();
 
   let count = 0;
   try {

@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { api } from "./_generated/api";
 import schema from "./schema";
@@ -234,6 +234,88 @@ test("entity prompt generation creates groups and deduplicates prompts", async (
   });
 });
 
+test("entity prompt generation recovers stale running jobs before claiming queued work", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const t = convexTest(schema, modules);
+    const staleEntityId = await t.mutation(api.analytics.createTrackedEntity, {
+      name: "Stale Brand",
+      kind: "brand",
+    });
+    const staleGenerationId = await t.mutation(
+      api.analytics.queueEntityPromptGeneration,
+      {
+        entityId: staleEntityId,
+      }
+    );
+    const staleClaim = await t.mutation(
+      api.analytics.claimNextEntityPromptGeneration,
+      {
+        runner: "crashed-worker",
+        maxConcurrent: 1,
+      }
+    );
+    expect(staleClaim?.generationId).toBe(staleGenerationId);
+
+    vi.setSystemTime(new Date("2026-01-01T00:01:30.000Z"));
+    const heartbeat = await t.mutation(
+      api.analytics.heartbeatEntityPromptGeneration,
+      {
+        generationId: staleGenerationId,
+        runner: "crashed-worker",
+      }
+    );
+    expect(heartbeat.ok).toBe(true);
+
+    vi.setSystemTime(new Date("2026-01-01T00:02:00.000Z"));
+    const queuedEntityId = await t.mutation(api.analytics.createTrackedEntity, {
+      name: "Queued Brand",
+      kind: "brand",
+    });
+    const queuedGenerationId = await t.mutation(
+      api.analytics.queueEntityPromptGeneration,
+      {
+        entityId: queuedEntityId,
+      }
+    );
+    const nextClaim = await t.mutation(
+      api.analytics.claimNextEntityPromptGeneration,
+      {
+        runner: "replacement-worker",
+        maxConcurrent: 1,
+        staleThresholdMs: 60_000,
+      }
+    );
+    expect(nextClaim).toBeNull();
+
+    vi.setSystemTime(new Date("2026-01-01T00:03:00.000Z"));
+    const recoveredClaim = await t.mutation(
+      api.analytics.claimNextEntityPromptGeneration,
+      {
+        runner: "replacement-worker",
+        maxConcurrent: 1,
+        staleThresholdMs: 60_000,
+      }
+    );
+
+    expect(recoveredClaim?.generationId).toBe(queuedGenerationId);
+
+    const visibility = await t.query(api.analytics.listEntityVisibility, {});
+    const staleEntity = visibility.entities.find(
+      (entity) => entity._id === staleEntityId
+    );
+    const queuedEntity = visibility.entities.find(
+      (entity) => entity._id === queuedEntityId
+    );
+    expect(staleEntity?.latestGeneration?.status).toBe("failed");
+    expect(staleEntity?.latestGeneration?.error).toMatch(/stale/i);
+    expect(queuedEntity?.latestGeneration?.status).toBe("running");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("entity visibility rolls up prompt curation, runs, mentions, and citations", async () => {
   const t = convexTest(schema, modules);
   await t.mutation(api.analytics.ensureProvidersSeeded, {});
@@ -380,6 +462,50 @@ test("queue workflow: enqueue single-provider run, claim group, complete success
 
   const queueAfter = await t.query(api.analytics.getQueueStatus, {});
   expect(queueAfter.queuedCount).toBe(0);
+});
+
+test("completed prompt runs cap oversized response text", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(api.analytics.ensureProvidersSeeded, {});
+
+  const promptId = await t.mutation(api.analytics.createPrompt, {
+    promptText: "Summarize OpenPeec visibility evidence.",
+  });
+  await t.mutation(api.analytics.triggerSelectedPromptsNow, {
+    promptIds: [promptId],
+    label: "oversized-response-test",
+    browserEngine: "playwright",
+    providerSlugs: ["openai"],
+  });
+  const claimed = await t.mutation(
+    api.analytics.claimNextQueuedPromptRunGroup,
+    {
+      browserEngine: "playwright",
+      runner: "convex-test-runner",
+      maxConcurrent: 1,
+    }
+  );
+  expect(claimed).not.toBeNull();
+
+  await t.mutation(api.analytics.completePromptRun, {
+    runId: claimed!.runs[0].runId,
+    status: "success",
+    finishedAt: Date.now(),
+    responseText: `OpenPeec ${"visibility ".repeat(3000)}`,
+    responseSummary: "Long response",
+    citations: [],
+    runner: "convex-test-runner",
+    browserEngine: "playwright",
+  });
+
+  const detail = await t.query(api.analytics.getPromptRun, {
+    id: claimed!.runs[0].runId,
+  });
+  expect(detail.run.responseText?.length).toBeLessThanOrEqual(24000);
+  expect(detail.run.responseText?.endsWith("...")).toBe(true);
+  expect(detail.run.warnings).toContain(
+    "Response text was truncated before storage because it exceeded 24000 characters."
+  );
 });
 
 test("successful runs queue Codex mention analysis and merge enriched mentions", async () => {

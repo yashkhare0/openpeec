@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
- * Docker Compose helper: waits for local Convex HTTP, then queues the data
- * backfill that restores promptRuns rows missing promptExcerpt (fixes schema
- * validation + worker claim semantics after shared volume carries older rows).
+ * Docker Compose helper: waits until local Convex HTTP and application
+ * functions are ready before queue workers start.
  */
 
 import process from "node:process";
@@ -11,12 +10,11 @@ import { ConvexHttpClient } from "convex/browser";
 
 import { api } from "../convex/_generated/api.js";
 
-const convexUrl =
-  process.env.VITE_CONVEX_URL?.trim() || "http://backend:3212";
+const convexUrl = process.env.VITE_CONVEX_URL?.trim() || "http://backend:3212";
 
 const deadlineMsRaw = Number.parseInt(
   process.env.OPENPEEC_CONVEX_BOOTSTRAP_TIMEOUT_MS ?? "180000",
-  10,
+  10
 );
 const deadlineMs = Number.isFinite(deadlineMsRaw) ? deadlineMsRaw : 180000;
 
@@ -41,10 +39,6 @@ async function analyticsApiReady(client) {
   }
 }
 
-async function kick(client) {
-  await client.mutation(api.analytics.requestKickPromptRunExcerptBackfill, {});
-}
-
 async function main() {
   const started = Date.now();
   const client = new ConvexHttpClient(convexUrl);
@@ -66,21 +60,9 @@ async function main() {
       continue;
     }
 
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      await kick(client);
-      console.log("[convex-bootstrap] Queued promptRun excerpt backfill.");
-      process.exitCode = 0;
-      return;
-    } catch (error) {
-      console.warn(
-        "[convex-bootstrap] Convex not ready for mutations yet;",
-        error?.message ?? error,
-      );
-      await new Promise((resolve) => {
-        setTimeout(resolve, 2500);
-      });
-    }
+    console.log("[convex-bootstrap] Convex API ready.");
+    process.exitCode = 0;
+    return;
   }
 
   console.error("[convex-bootstrap] Timed out waiting for Convex.");

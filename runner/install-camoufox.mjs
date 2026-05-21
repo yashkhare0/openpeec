@@ -14,10 +14,22 @@ import process from "node:process";
 
 const REPO_ROOT = process.cwd();
 const VENV_DIR = path.join(REPO_ROOT, "runner/.venv-camoufox");
-const VENV_PY = path.join(VENV_DIR, "bin/python");
 const PYTHON_VERSION = process.env.OPENPEEC_CAMOUFOX_PYTHON_VERSION ?? "3.12";
-const SITE_PACKAGES_GLOB = `lib/python${PYTHON_VERSION}/site-packages/camoufox`;
 const FORCE = process.argv.includes("--force");
+
+function venvPythonPath(venvDir) {
+  return process.platform === "win32"
+    ? path.join(venvDir, "Scripts", "python.exe")
+    : path.join(venvDir, "bin", "python");
+}
+
+function camoufoxPackageDir() {
+  return process.platform === "win32"
+    ? path.join(VENV_DIR, "Lib", "site-packages", "camoufox")
+    : path.join(VENV_DIR, `lib/python${PYTHON_VERSION}/site-packages/camoufox`);
+}
+
+const VENV_PY = venvPythonPath(VENV_DIR);
 
 function which(cmd) {
   const r = spawnSync(process.platform === "win32" ? "where" : "command", [
@@ -48,10 +60,7 @@ function camoufoxBrowserPath() {
     return path.join(os.homedir(), ".cache/camoufox/camoufox");
   }
   if (process.platform === "win32") {
-    return path.join(
-      os.homedir(),
-      "AppData/Local/camoufox/camoufox.exe"
-    );
+    return path.join(os.homedir(), "AppData/Local/camoufox/camoufox.exe");
   }
   return null;
 }
@@ -68,7 +77,10 @@ function ensureUv() {
 
 function venvPythonOk(uv) {
   if (!fs.existsSync(VENV_PY)) return false;
-  const r = spawnSync(VENV_PY, ["-c", "import sys; print(sys.version_info[:2])"]);
+  const r = spawnSync(VENV_PY, [
+    "-c",
+    "import sys; print(sys.version_info[:2])",
+  ]);
   if (r.status !== 0) return false;
   const out = r.stdout.toString().trim();
   // Want exactly the requested major.minor.
@@ -85,7 +97,7 @@ function camoufoxImportsOk() {
 }
 
 function ensureCommonJsMarker() {
-  const dir = path.join(VENV_DIR, SITE_PACKAGES_GLOB);
+  const dir = camoufoxPackageDir();
   if (!fs.existsSync(dir)) return;
   const marker = path.join(dir, "package.json");
   // Don't clobber if camoufox ever ships its own.

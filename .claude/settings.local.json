@@ -9,7 +9,8 @@
       "Bash(node --check runner/captcha-handler.mjs)",
       "Bash(node --check runner/run-monitor.mjs)",
       "Bash(node --check runner/providers/google-ai-mode.mjs)",
-      "Bash(node --check runner/interstitial-handler.mjs)"
+      "Bash(node --check runner/interstitial-handler.mjs)",
+      "Bash(npx tsc *)"
     ]
   }
 }

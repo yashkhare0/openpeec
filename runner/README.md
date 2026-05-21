@@ -54,13 +54,16 @@ Playwright video recording through the remote Firefox server.
 The dashboard Providers page exposes the same Camoufox local session opener through the Vite-only `/local-provider-session/open` endpoint. That endpoint exists for local open-source development; it launches an interactive Camoufox window, saves `runner/camoufox.storage-state.json`, and does not automate account login or verification.
 
 `pnpm docker:dev` runs the same local stack through Compose: frontend, local
-Convex, and the Camoufox queue worker. The Docker image installs Camoufox,
-nodriver, Chromium, and the browser runtime dependencies during build, so the
-runner does not fail later with a missing Camoufox package. The Docker
-Camoufox worker uses `runner/example.monitor.docker.json`, which is the same
-runner contract as `runner/example.monitor.json` but headless for containers.
-The one-shot nodriver fixture service is kept behind the `verify` Compose
-profile and still runs through `pnpm docker:nodriver:fixture`.
+Convex, the Camoufox queue worker, the Codex bridge, and the prompt curation
+worker. Compose-owned prompt curation always talks to the `codex-bridge`
+service at `http://codex-bridge:8081/v1`, so host `AI_BASE_URL` values do not
+leak into the container. The Docker image installs Camoufox, nodriver,
+Chromium, and the browser runtime dependencies during build, so the runner does
+not fail later with a missing Camoufox package. The Docker Camoufox worker uses
+`runner/example.monitor.docker.json`, which is the same runner contract as
+`runner/example.monitor.json` but headless for containers. The one-shot
+nodriver fixture service is kept behind the `verify` Compose profile and still
+runs through `pnpm docker:nodriver:fixture`.
 
 ## Browser Engines
 
@@ -88,7 +91,7 @@ stable local Python 3.12 paths.
 
 `pnpm runner:stealth-smoke` records a local fingerprint probe under `runner/artifacts/`. Add `-- --detectors` to also visit public detector pages, or `-- --engine all` to compare regular Playwright and Camoufox in the same run.
 
-Captcha solving (Camoufox): `humanize` (already wired) adds human-like cursor motion that often suffices for low-friction Cloudflare/Turnstile interstitials. For the reCAPTCHA v2 "I'm not a robot" checkbox, the [Buster](https://github.com/dessant/buster) addon is loaded automatically — `pnpm dev` runs `pnpm runner:install-buster` as a `predev` hook (downloads the AMO-signed `.xpi` and unpacks it to `runner/addons/buster/`; idempotent based on the extracted `manifest.json`), and `runner/example.monitor.json` references it under `browser.camoufox.addons`. Camoufox requires the *extracted* directory, not the raw `.xpi`. Re-fetch with `node runner/install-buster.mjs --force`. Buster only handles reCAPTCHA v2; it does not solve hCaptcha, Turnstile, or reCAPTCHA v3. If a path under `addons` is missing the runner logs a warning and continues without it.
+Captcha solving (Camoufox): `humanize` (already wired) adds human-like cursor motion that often suffices for low-friction Cloudflare/Turnstile interstitials. For the reCAPTCHA v2 "I'm not a robot" checkbox, the [Buster](https://github.com/dessant/buster) addon is loaded automatically — `pnpm dev` runs `pnpm runner:install-buster` as a `predev` hook (downloads the AMO-signed `.xpi` and unpacks it to `runner/addons/buster/`; idempotent based on the extracted `manifest.json`), and `runner/example.monitor.json` references it under `browser.camoufox.addons`. Camoufox requires the _extracted_ directory, not the raw `.xpi`. Re-fetch with `node runner/install-buster.mjs --force`. Buster only handles reCAPTCHA v2; it does not solve hCaptcha, Turnstile, or reCAPTCHA v3. If a path under `addons` is missing the runner logs a warning and continues without it.
 
 Nodriver fixture setup:
 

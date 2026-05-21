@@ -40,6 +40,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_LOCAL_CONVEX_URL = "http://127.0.0.1:3210";
 const NODRIVER_WORKER_SCRIPT = path.join(__dirname, "nodriver-worker.py");
+const MAX_RESPONSE_TEXT_CHARS = 24_000;
 
 function parseArgs(argv) {
   const args = {
@@ -309,6 +310,14 @@ function normalizeText(input) {
   return String(input ?? "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function normalizeStoredResponseText(input) {
+  const text = normalizeText(input);
+  if (text.length <= MAX_RESPONSE_TEXT_CHARS) {
+    return text;
+  }
+  return `${text.slice(0, MAX_RESPONSE_TEXT_CHARS - 3)}...`;
 }
 
 function summarizeText(input, maxChars = 240) {
@@ -862,7 +871,9 @@ async function runOrganicNavigation(page, config) {
     } catch (error) {
       throw new Error(
         `Organic AI tab click failed for "${aiTabSelector}": ${
-          error instanceof Error ? error.message.split("\n")[0] : "unknown error"
+          error instanceof Error
+            ? error.message.split("\n")[0]
+            : "unknown error"
         }`
       );
     }
@@ -916,18 +927,14 @@ export function normalizeExtractedPayload(payload) {
     pageTitle: payload.pageTitle ?? "",
     finalUrl: payload.finalUrl ?? "",
     responseContainerFound: Boolean(payload.responseContainerFound),
-    responseText: normalizeText(payload.responseText),
+    responseText: normalizeStoredResponseText(payload.responseText),
     responseHtml: payload.responseHtml ?? "",
     citations,
     sourceArtifacts,
   };
 }
 
-export async function extractResponseAndCitations(
-  page,
-  config,
-  options = {}
-) {
+export async function extractResponseAndCitations(page, config, options = {}) {
   const auxiliaryContainerSelectors = Array.isArray(
     options.auxiliaryContainerSelectors
   )
@@ -963,9 +970,7 @@ export async function extractResponseAndCitations(
       ).trim();
 
       const primaryLinks = responseContainerFound
-        ? Array.from(
-            responseContainer.querySelectorAll(citationLinkSelector)
-          )
+        ? Array.from(responseContainer.querySelectorAll(citationLinkSelector))
         : [];
 
       // Auxiliary containers are looked up at body scope (e.g. portal-rendered
@@ -1809,10 +1814,7 @@ export async function runMonitor(config, options = {}) {
         warnings.push(summary);
       }
 
-      if (
-        status === "success" &&
-        normalizedConfig.assertions.waitForSelector
-      ) {
+      if (status === "success" && normalizedConfig.assertions.waitForSelector) {
         await page
           .waitForSelector(normalizedConfig.assertions.waitForSelector, {
             timeout: timeoutMs,
@@ -1845,9 +1847,12 @@ export async function runMonitor(config, options = {}) {
       await dismissInterstitials(page).catch(() => 0);
 
       if (normalizedConfig.assertions.waitForSelector) {
-        await page.waitForSelector(normalizedConfig.assertions.waitForSelector, {
-          timeout: timeoutMs,
-        });
+        await page.waitForSelector(
+          normalizedConfig.assertions.waitForSelector,
+          {
+            timeout: timeoutMs,
+          }
+        );
       }
 
       flow = await providerAdapter.runPromptFlow({

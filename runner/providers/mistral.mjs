@@ -92,9 +92,10 @@ const AUTH_GATE_PATTERNS = [
 ];
 
 export function getMistralAccessBlockerReason(title, bodyText, options = {}) {
-  const haystack = `${normalizeText(title)} ${normalizeText(bodyText)} ${normalizeText(
-    options.url
-  )}`.toLowerCase();
+  const haystack =
+    `${normalizeText(title)} ${normalizeText(bodyText)} ${normalizeText(
+      options.url
+    )}`.toLowerCase();
   for (const pattern of RATE_LIMIT_PATTERNS) {
     if (pattern.test(haystack)) {
       return "Le Chat rate-limited the guest session before the answer could be read.";
@@ -152,11 +153,7 @@ async function waitForLeChatComposer(page, config, promptReadyTimeoutMs) {
  *   1. An assistant message element appears (`responseStarted`)
  *   2. document.documentElement.outerHTML.length stabilises for N ms
  */
-async function waitForLeChatResponseSettled({
-  page,
-  config,
-  promptText,
-}) {
+async function waitForLeChatResponseSettled({ page, config, promptText }) {
   const responseStartTimeoutMs = clamp(
     Math.floor(config.timing.responseStartTimeoutMs ?? 45_000),
     5_000,
@@ -320,9 +317,7 @@ export async function runMistralPromptFlow({
       .catch(() => false);
     if (stillInComposer) {
       const sendBtn = page
-        .locator(
-          config.prompt.submitSelector || MISTRAL_SEND_BUTTON_SELECTOR
-        )
+        .locator(config.prompt.submitSelector || MISTRAL_SEND_BUTTON_SELECTOR)
         .first();
       const sendExists = await sendBtn.count().catch(() => 0);
       if (sendExists) {
@@ -355,7 +350,8 @@ export async function runMistralPromptFlow({
     fallbackUsed = true;
     status = settled.responseStarted ? "success" : "failed";
     summary =
-      settled.reason ?? "Le Chat response did not finish within the time budget.";
+      settled.reason ??
+      "Le Chat response did not finish within the time budget.";
     warnings.push(summary);
   }
 
@@ -438,7 +434,7 @@ export const mistralProvider = {
       // then inserts spaces between letters and produces "W o r k e d  f o r"
       // garbage at the start of every response.
       responseTextSelector: '[data-message-part-type="answer"]:last-of-type',
-      citationLinkSelector: 'a[href]',
+      citationLinkSelector: "a[href]",
       maxCitations: 30,
     },
     assertions: {

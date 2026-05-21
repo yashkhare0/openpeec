@@ -24,7 +24,7 @@ export const kickPromptRunExcerptBackfill = internalMutation({
       await ctx.scheduler.runAfter(
         0,
         internal.migrations.backfillPromptRunExcerptPage,
-        { cursor: null, patchedTotal: 0 },
+        { cursor: null, patchedTotal: 0 }
       );
       return { status: "started" as const };
     }
@@ -33,7 +33,7 @@ export const kickPromptRunExcerptBackfill = internalMutation({
     await ctx.scheduler.runAfter(
       0,
       internal.migrations.backfillPromptRunExcerptPage,
-      { cursor: null, patchedTotal: 0 },
+      { cursor: null, patchedTotal: 0 }
     );
     return { status: "resumed" as const };
   },
@@ -53,7 +53,10 @@ export const backfillPromptRunExcerptPage = internalMutation({
 
     let patchedBatch = 0;
     for (const run of res.page) {
-      if (typeof run.promptExcerpt === "string" && run.promptExcerpt.trim() !== "") {
+      if (
+        typeof run.promptExcerpt === "string" &&
+        run.promptExcerpt.trim() !== ""
+      ) {
         continue;
       }
       const prompt = await ctx.db.get(run.promptId);
@@ -80,10 +83,14 @@ export const backfillPromptRunExcerptPage = internalMutation({
       return { done: true, patchedTotal: nextTotal };
     }
 
-    await ctx.scheduler.runAfter(0, internal.migrations.backfillPromptRunExcerptPage, {
-      cursor: res.continueCursor,
-      patchedTotal: nextTotal,
-    });
+    await ctx.scheduler.runAfter(
+      0,
+      internal.migrations.backfillPromptRunExcerptPage,
+      {
+        cursor: res.continueCursor,
+        patchedTotal: nextTotal,
+      }
+    );
     return { done: false, patchedTotal: nextTotal };
   },
 });

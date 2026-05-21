@@ -534,6 +534,61 @@ describe("resolveWorkerConfig", () => {
   });
 });
 
+describe("maybeRecoverStaleRuns", () => {
+  it("keeps the queue worker alive when stale recovery is not deployed yet", async () => {
+    const { maybeRecoverStaleRuns } =
+      await import("../runner/process-queued-runs.mjs");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = {
+      mutation: vi.fn(async () => {
+        throw new Error(
+          "Could not find public function for 'analytics:recoverStaleRunningPromptRuns'. Did you forget to run `npx convex dev`?"
+        );
+      }),
+    };
+    const state = { lastRecoveryAt: 0 };
+
+    await expect(
+      maybeRecoverStaleRuns(
+        client,
+        {
+          runnerName: "local-camoufox-worker",
+          staleThresholdMs: 600000,
+          staleRecoveryIntervalMs: 30000,
+        },
+        state
+      )
+    ).resolves.toBeUndefined();
+
+    expect(client.mutation).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Stale recovery is not ready yet")
+    );
+  });
+
+  it("still fails fast on non-transient stale recovery errors", async () => {
+    const { maybeRecoverStaleRuns } =
+      await import("../runner/process-queued-runs.mjs");
+    const client = {
+      mutation: vi.fn(async () => {
+        throw new Error("Unauthorized stale recovery mutation");
+      }),
+    };
+
+    await expect(
+      maybeRecoverStaleRuns(
+        client,
+        {
+          runnerName: "local-camoufox-worker",
+          staleThresholdMs: 600000,
+          staleRecoveryIntervalMs: 30000,
+        },
+        { lastRecoveryAt: 0 }
+      )
+    ).rejects.toThrow("Unauthorized stale recovery mutation");
+  });
+});
+
 describe("processClaimedRunGroup", () => {
   beforeEach(async () => {
     const { runMonitor } = await import("../runner/run-monitor.mjs");

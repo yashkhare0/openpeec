@@ -11,7 +11,10 @@ import { launchCamoufoxBrowserContext } from "./engines/camoufox.mjs";
 const QUERY =
   process.env.OPENPEEC_RECON_QUERY ??
   "what are the most recent updates on Mistral AI's latest model release?";
-const ARTIFACT_DIR = path.resolve(process.cwd(), "runner/artifacts/le-chat-recon");
+const ARTIFACT_DIR = path.resolve(
+  process.cwd(),
+  "runner/artifacts/le-chat-recon"
+);
 const PYTHON =
   process.env.CAMOUFOX_PYTHON ?? "runner/.venv-camoufox/bin/python";
 
@@ -40,14 +43,19 @@ async function findFirst(page, candidates, label) {
       return { selector: sel, locator: loc };
     }
   }
-  console.warn(`[recon] ${label} NOT found among ${candidates.length} candidates`);
+  console.warn(
+    `[recon] ${label} NOT found among ${candidates.length} candidates`
+  );
   return null;
 }
 
 async function probeProbes(page, probes, name) {
   const found = [];
   for (const sel of probes) {
-    const count = await page.locator(sel).count().catch(() => 0);
+    const count = await page
+      .locator(sel)
+      .count()
+      .catch(() => 0);
     if (count) found.push({ selector: sel, count });
   }
   await fs.writeFile(
@@ -111,7 +119,9 @@ async function main() {
       );
       if (guestEntry) {
         await guestEntry.locator.click().catch(() => {});
-        await page.waitForLoadState("domcontentloaded", { timeout: 30_000 }).catch(() => {});
+        await page
+          .waitForLoadState("domcontentloaded", { timeout: 30_000 })
+          .catch(() => {});
         await page.waitForTimeout(2000);
       }
     }
@@ -145,7 +155,9 @@ async function main() {
       "composer"
     );
     if (!composer) {
-      console.error("[recon] No composer found, dumping page html and exiting.");
+      console.error(
+        "[recon] No composer found, dumping page html and exiting."
+      );
       await shot(page, "99-no-composer");
       await dumpHtml(page, "99-no-composer");
       return;
@@ -245,10 +257,10 @@ async function main() {
         'a[href^="https://"]:not([href*="mistral.ai"])',
         '[data-testid*="citation" i]',
         '[data-testid*="source" i]',
-        'aside',
-        'footer',
-        'sup a',
-        'cite',
+        "aside",
+        "footer",
+        "sup a",
+        "cite",
         'a[target="_blank"]',
       ],
       "citation-probes"
@@ -259,10 +271,7 @@ async function main() {
     // inline citations are buttons that show only the domain, no href).
     const sourcesBtn = await findFirst(
       page,
-      [
-        'button:has-text("Sources")',
-        'button[aria-label*="ources" i]',
-      ],
+      ['button:has-text("Sources")', 'button[aria-label*="ources" i]'],
       "Sources button"
     );
     if (sourcesBtn) {
@@ -281,7 +290,7 @@ async function main() {
         [
           '[role="dialog"]',
           '[role="dialog"][data-state="open"]',
-          'aside',
+          "aside",
           'aside[role="complementary"]',
           'div[class*="sheet"]',
           'div[class*="drawer"]',

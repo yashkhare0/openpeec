@@ -32,10 +32,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import {
-  statusTone as toneClass,
-  type StatusTone,
-} from "@/lib/statusTone";
+import { statusTone as toneClass, type StatusTone } from "@/lib/statusTone";
 import { clickableTableRowClassName } from "./components/InfoTooltip";
 import { InlineEmpty } from "./components/EmptyState";
 import { DashboardCardSkeleton } from "./components/LoadingState";

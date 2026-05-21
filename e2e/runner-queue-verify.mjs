@@ -11,7 +11,10 @@ import { ConvexHttpClient } from "convex/browser";
 
 import { api } from "../convex/_generated/api.js";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  ".."
+);
 
 function convexDeploymentUrl() {
   return process.env.E2E_CONVEX_URL?.trim() || "http://127.0.0.1:3210";
@@ -43,7 +46,8 @@ async function runQueueWorkerOnce() {
     child.on("error", reject);
     child.on("close", (code) => {
       if (code === 0) resolve();
-      else reject(new Error(`process-queued-runs exit ${code}\n${log.join("")}`));
+      else
+        reject(new Error(`process-queued-runs exit ${code}\n${log.join("")}`));
     });
   });
 }
@@ -101,7 +105,9 @@ async function main() {
       limit: 10,
     });
     if (!runs.length || runs[0].status !== "success") {
-      throw new Error(`Expected successful run, got ${JSON.stringify(runs[0])}`);
+      throw new Error(
+        `Expected successful run, got ${JSON.stringify(runs[0])}`
+      );
     }
 
     const detail = await client.query(api.analytics.getPromptRun, {

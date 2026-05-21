@@ -57,7 +57,9 @@ try {
   console.log(`Downloaded ${bytes} bytes from ${finalUrl}`);
   extract(XPI_PATH, EXTRACT_DIR);
   if (!fs.existsSync(MANIFEST)) {
-    throw new Error(`manifest.json not found after extraction at ${EXTRACT_DIR}`);
+    throw new Error(
+      `manifest.json not found after extraction at ${EXTRACT_DIR}`
+    );
   }
   console.log(`Buster extracted to ${EXTRACT_DIR}.`);
   console.log(

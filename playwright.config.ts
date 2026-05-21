@@ -2,7 +2,8 @@ import { defineConfig, devices } from "@playwright/test";
 
 const e2eConvexUrl =
   process.env.E2E_CONVEX_URL?.trim() || "http://127.0.0.1:3210";
-const viteFrontendUrl = "http://127.0.0.1:5999";
+const viteFrontendPort = process.env.E2E_FRONTEND_PORT?.trim() || "5999";
+const viteFrontendUrl = `http://127.0.0.1:${viteFrontendPort}`;
 
 /** When false, only Vite is started (static fixture tests only unless Convex is already up). */
 const liveStack = process.env.OPENPEEC_E2E_LIVE !== "0";
@@ -10,13 +11,13 @@ const liveStack = process.env.OPENPEEC_E2E_LIVE !== "0";
 const webServers = liveStack
   ? [
       {
-        command: `env VITE_CONVEX_URL=${e2eConvexUrl} node scripts/dev-backend.mjs`,
+        command: "node scripts/playwright-webserver.mjs backend",
         url: e2eConvexUrl,
         reuseExistingServer: !process.env.CI,
         timeout: 300_000,
       },
       {
-        command: `env VITE_CONVEX_URL=${e2eConvexUrl} pnpm exec vite --host 127.0.0.1 --port 5999 --strictPort`,
+        command: "node scripts/playwright-webserver.mjs frontend",
         url: viteFrontendUrl,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
@@ -24,7 +25,7 @@ const webServers = liveStack
     ]
   : [
       {
-        command: `env VITE_CONVEX_URL=${e2eConvexUrl} pnpm exec vite --host 127.0.0.1 --port 5999 --strictPort`,
+        command: "node scripts/playwright-webserver.mjs frontend",
         url: viteFrontendUrl,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,

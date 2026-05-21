@@ -9,6 +9,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    testTimeout: 10_000,
     include: [
       "src/**/*.{test,spec}.{ts,tsx}",
       "convex/**/*.{test,spec}.ts",

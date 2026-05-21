@@ -134,10 +134,17 @@ function runConvexDev() {
     "--local",
     "--tail-logs",
     "--local-force-upgrade",
+    "--run",
+    "migrations:kickPromptRunExcerptBackfill",
   ];
+  const childEnv = { ...process.env };
   const envFile = process.env.OPENPEEC_CONVEX_ENV_FILE?.trim();
   const localCloudPort = process.env.OPENPEEC_CONVEX_LOCAL_CLOUD_PORT?.trim();
   const localSitePort = process.env.OPENPEEC_CONVEX_LOCAL_SITE_PORT?.trim();
+
+  if (childEnv.CONVEX_DEPLOYMENT === "") {
+    delete childEnv.CONVEX_DEPLOYMENT;
+  }
 
   if (process.env.OPENPEEC_CONVEX_CONFIGURE_LOCAL === "1") {
     args.push("--configure", "new", "--dev-deployment", "local");
@@ -171,14 +178,14 @@ function runConvexDev() {
             cwd: process.cwd(),
             stdio: "inherit",
             shell: false,
-            env: process.env,
+            env: childEnv,
           }
         )
       : spawn("pnpm", args, {
           cwd: process.cwd(),
           stdio: "inherit",
           shell: false,
-          env: process.env,
+          env: childEnv,
         });
 
   child.on("exit", (code, signal) => {

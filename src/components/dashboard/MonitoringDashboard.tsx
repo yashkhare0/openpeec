@@ -56,6 +56,7 @@ import type {
 } from "@/lib/prompt-categorisation";
 import { StatusBanner } from "./components/StatusBanner";
 import { EntitiesPage } from "./EntitiesPage";
+import { EntityDetailPage } from "./EntityDetailPage";
 import { OverviewPage } from "./OverviewPage";
 import { PromptDetailPage } from "./PromptDetailPage";
 import { PromptsPage } from "./PromptsPage";
@@ -326,6 +327,7 @@ function parseDashboardUrlState(): {
   selectedRunId: Id<"promptRuns"> | null;
   selectedRunGroupId: string | null;
   selectedSourceDomain: string | null;
+  selectedEntityId: Id<"trackedEntities"> | null;
   runDetailContext: RunDetailContext;
 } {
   const params = new URLSearchParams(window.location.search);
@@ -369,6 +371,8 @@ function parseDashboardUrlState(): {
       (params.get("run")?.trim() as Id<"promptRuns"> | null) ?? null,
     selectedRunGroupId: params.get("group")?.trim() || null,
     selectedSourceDomain: params.get("source")?.trim() || null,
+    selectedEntityId:
+      (params.get("entity")?.trim() as Id<"trackedEntities"> | null) ?? null,
     runDetailContext: (contextValue === "prompts" ||
     contextValue === "runs" ||
     contextValue === "responses"
@@ -391,6 +395,7 @@ function writeDashboardUrlState(state: {
   selectedRunId: Id<"promptRuns"> | null;
   selectedRunGroupId: string | null;
   selectedSourceDomain: string | null;
+  selectedEntityId: Id<"trackedEntities"> | null;
   runDetailContext: RunDetailContext;
 }) {
   const params = new URLSearchParams();
@@ -432,6 +437,9 @@ function writeDashboardUrlState(state: {
   }
   if (state.page === "sources" && state.selectedSourceDomain) {
     params.set("source", state.selectedSourceDomain);
+  }
+  if (state.page === "entities" && state.selectedEntityId) {
+    params.set("entity", String(state.selectedEntityId));
   }
   if (state.runDetailContext) {
     params.set("context", state.runDetailContext);
@@ -497,6 +505,8 @@ export function MonitoringDashboard() {
   const [selectedSourceDomain, setSelectedSourceDomain] = useState<
     string | null
   >(initialUrlState.selectedSourceDomain);
+  const [selectedEntityId, setSelectedEntityId] =
+    useState<Id<"trackedEntities"> | null>(initialUrlState.selectedEntityId);
   const [sourcePromptFilter, setSourcePromptFilter] = useState<{
     promptId: Id<"prompts">;
     promptExcerpt: string;
@@ -540,7 +550,8 @@ export function MonitoringDashboard() {
   const showingResponsesList = isResponsesPage && !showingRunDetailForResponses;
   const showingSourceDetail = isSourcesPage && selectedSourceDomain !== null;
   const showingSourcesList = isSourcesPage && !showingSourceDetail;
-  const showingEntitiesList = isEntitiesPage;
+  const showingEntityDetail = isEntitiesPage && selectedEntityId !== null;
+  const showingEntitiesList = isEntitiesPage && !showingEntityDetail;
   const showingListScreen =
     showingEntitiesList ||
     showingPromptsList ||
@@ -728,6 +739,7 @@ export function MonitoringDashboard() {
       setSelectedRunId(next.selectedRunId);
       setSelectedRunGroupId(next.selectedRunGroupId);
       setSelectedSourceDomain(next.selectedSourceDomain);
+      setSelectedEntityId(next.selectedEntityId);
       setRunDetailContext(next.runDetailContext);
       setSourcePromptFilter(null);
     };
@@ -753,6 +765,7 @@ export function MonitoringDashboard() {
       selectedRunId,
       selectedRunGroupId,
       selectedSourceDomain,
+      selectedEntityId,
       runDetailContext,
     });
   }, [
@@ -770,6 +783,7 @@ export function MonitoringDashboard() {
     selectedRunId,
     selectedRunGroupId,
     selectedSourceDomain,
+    selectedEntityId,
   ]);
 
   useEffect(() => {
@@ -983,6 +997,26 @@ export function MonitoringDashboard() {
     [selectedSourceDomain, sources?.items]
   );
 
+  const selectedEntity = useMemo(
+    () =>
+      selectedEntityId
+        ? (entityVisibility?.entities ?? []).find(
+            (entity) => entity._id === selectedEntityId
+          )
+        : undefined,
+    [selectedEntityId, entityVisibility?.entities]
+  );
+
+  const selectedEntityMentions = useMemo(
+    () =>
+      selectedEntityId
+        ? (entityVisibility?.recentMentions ?? []).filter(
+            (mention) => mention.entityId === selectedEntityId
+          )
+        : [],
+    [selectedEntityId, entityVisibility?.recentMentions]
+  );
+
   const recentRuns = useMemo(
     () =>
       (overview?.recentRuns ?? []).map((run) => ({
@@ -1007,6 +1041,7 @@ export function MonitoringDashboard() {
     setSelectedRunId(null);
     setSelectedRunGroupId(null);
     setSelectedSourceDomain(null);
+    setSelectedEntityId(null);
     setRunDetailContext(null);
     setSourcePromptFilter(null);
   };
@@ -1019,6 +1054,7 @@ export function MonitoringDashboard() {
     setSelectedRunId(null);
     setSelectedRunGroupId(null);
     setSelectedSourceDomain(null);
+    setSelectedEntityId(null);
     setRunDetailContext(null);
     setSourcePromptFilter(null);
   };
@@ -1035,6 +1071,7 @@ export function MonitoringDashboard() {
     setSelectedRunId(null);
     setSelectedRunGroupId(runGroupId);
     setSelectedSourceDomain(null);
+    setSelectedEntityId(null);
     setRunDetailContext(runGroupId ? "runs" : null);
     setSourcePromptFilter(null);
   };
@@ -1044,6 +1081,7 @@ export function MonitoringDashboard() {
     setSelectedRunId(null);
     setSelectedRunGroupId(runGroupId);
     setSelectedSourceDomain(null);
+    setSelectedEntityId(null);
     setRunDetailContext(runGroupId ? "runs" : null);
     setSourcePromptFilter(null);
   };
@@ -1056,6 +1094,7 @@ export function MonitoringDashboard() {
     setSelectedRunId(runId);
     setSelectedRunGroupId(null);
     setSelectedSourceDomain(null);
+    setSelectedEntityId(null);
     setRunDetailContext(runId ? nextPage : null);
     setSourcePromptFilter(null);
   };
@@ -1070,6 +1109,7 @@ export function MonitoringDashboard() {
     setSelectedRunId(null);
     setSelectedRunGroupId(null);
     setSelectedSourceDomain(null);
+    setSelectedEntityId(null);
     setRunDetailContext(null);
     setSourcePromptFilter({ promptId, promptExcerpt });
   };
@@ -1082,6 +1122,20 @@ export function MonitoringDashboard() {
     setSelectedRunId(null);
     setSelectedRunGroupId(null);
     setSelectedSourceDomain(domain);
+    setSelectedEntityId(null);
+    setRunDetailContext(null);
+    setSourcePromptFilter(null);
+  };
+
+  const openEntity = (entityId: Id<"trackedEntities"> | null) => {
+    setPage("entities");
+    setPromptCreateOpen(false);
+    setPromptEditOpen(false);
+    setSelectedPromptId(null);
+    setSelectedRunId(null);
+    setSelectedRunGroupId(null);
+    setSelectedSourceDomain(null);
+    setSelectedEntityId(entityId);
     setRunDetailContext(null);
     setSourcePromptFilter(null);
   };
@@ -1098,6 +1152,7 @@ export function MonitoringDashboard() {
     setSelectedRunId(null);
     setSelectedRunGroupId(null);
     setSelectedSourceDomain(null);
+    setSelectedEntityId(null);
     setRunDetailContext(null);
     setSourcePromptFilter(null);
   };
@@ -1297,6 +1352,16 @@ export function MonitoringDashboard() {
           onClick: () => openSource(null),
         },
         { label: selectedSource?.domain ?? selectedSourceDomain ?? "Source" },
+      ];
+    }
+
+    if (showingEntityDetail) {
+      return [
+        {
+          label: "Entities",
+          onClick: () => openEntity(null),
+        },
+        { label: selectedEntity?.name ?? "Entity" },
       ];
     }
 
@@ -1600,18 +1665,29 @@ export function MonitoringDashboard() {
             ) : null}
 
             {page === "entities" ? (
-              <EntitiesPage
-                loading={entitiesPageLoading}
-                data={entityVisibility}
-                searchValue={promptSearch}
-                onCreateEntity={handleCreateTrackedEntityWithPromptGeneration}
-                onUpdateEntity={updateTrackedEntity}
-                onDeleteEntity={deleteTrackedEntity}
-                onQueueEntityPromptGeneration={queueEntityPromptGeneration}
-                onTriggerEntityPromptsNow={triggerEntityPromptsNow}
-                onOpenPromptsForEntity={openPromptsForEntity}
-                onOpenRun={(runId) => openGlobalRunDetail("responses", runId)}
-              />
+              showingEntityDetail ? (
+                <EntityDetailPage
+                  loading={entitiesPageLoading}
+                  entity={selectedEntity}
+                  mentions={selectedEntityMentions}
+                  onOpenRun={(runId) => openGlobalRunDetail("responses", runId)}
+                  onOpenPrompts={openPromptsForEntity}
+                />
+              ) : (
+                <EntitiesPage
+                  loading={entitiesPageLoading}
+                  data={entityVisibility}
+                  searchValue={promptSearch}
+                  onCreateEntity={handleCreateTrackedEntityWithPromptGeneration}
+                  onUpdateEntity={updateTrackedEntity}
+                  onDeleteEntity={deleteTrackedEntity}
+                  onQueueEntityPromptGeneration={queueEntityPromptGeneration}
+                  onTriggerEntityPromptsNow={triggerEntityPromptsNow}
+                  onOpenPromptsForEntity={openPromptsForEntity}
+                  onOpenEntity={(entity) => openEntity(entity._id)}
+                  onOpenRun={(runId) => openGlobalRunDetail("responses", runId)}
+                />
+              )
             ) : null}
 
             {page === "prompts" ? (

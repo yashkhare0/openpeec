@@ -376,7 +376,7 @@ async function completeRunFromError(
   });
 }
 
-async function maybeRecoverStaleRuns(client, workerConfig, state) {
+export async function maybeRecoverStaleRuns(client, workerConfig, state) {
   const now = Date.now();
   if (
     state.lastRecoveryAt &&
@@ -386,15 +386,26 @@ async function maybeRecoverStaleRuns(client, workerConfig, state) {
   }
 
   state.lastRecoveryAt = now;
-  const recovered = await client.mutation(
-    api.analytics.recoverStaleRunningPromptRuns,
-    {
-      olderThanMs: workerConfig.staleThresholdMs,
-      runner: workerConfig.runnerName,
-      summary:
-        "Recovered stale running job after worker interruption or timeout watchdog.",
+  let recovered;
+  try {
+    recovered = await client.mutation(
+      api.analytics.recoverStaleRunningPromptRuns,
+      {
+        olderThanMs: workerConfig.staleThresholdMs,
+        runner: workerConfig.runnerName,
+        summary:
+          "Recovered stale running job after worker interruption or timeout watchdog.",
+      }
+    );
+  } catch (error) {
+    if (!isTransientConvexError(error)) {
+      throw error;
     }
-  );
+    console.warn(
+      `[queue-worker] Stale recovery is not ready yet: ${errorMessage(error)}`
+    );
+    return;
+  }
   if (recovered.recoveredCount > 0) {
     console.warn(
       `[queue-worker] Recovered ${recovered.recoveredCount} stale running run(s).`

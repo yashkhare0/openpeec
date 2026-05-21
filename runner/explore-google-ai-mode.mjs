@@ -9,7 +9,10 @@ import { launchCamoufoxBrowserContext } from "./engines/camoufox.mjs";
 
 const QUERY =
   process.env.OPENPEEC_RECON_QUERY ?? "what is the tallest mountain in europe";
-const ARTIFACT_DIR = path.resolve(process.cwd(), "runner/artifacts/google-recon");
+const ARTIFACT_DIR = path.resolve(
+  process.cwd(),
+  "runner/artifacts/google-recon"
+);
 const PYTHON =
   process.env.CAMOUFOX_PYTHON ?? "runner/.venv-camoufox/bin/python";
 
@@ -105,7 +108,9 @@ async function main() {
         "[recon] AI Mode tab not found. Dumping all toolbar links for inspection."
       );
       const links = await page
-        .locator('div[role="navigation"] a, div[role="list"] a, [role="tablist"] a')
+        .locator(
+          'div[role="navigation"] a, div[role="list"] a, [role="tablist"] a'
+        )
         .evaluateAll((nodes) =>
           nodes.map((n) => ({
             text: n.textContent?.trim().slice(0, 40),
@@ -129,8 +134,8 @@ async function main() {
       const responseProbes = [
         '[data-subtree="aim"]',
         '[role="article"]',
-        'div[jsname][data-async-context]',
-        'main [data-async-trigger]',
+        "div[jsname][data-async-context]",
+        "main [data-async-trigger]",
       ];
       const found = [];
       for (const sel of responseProbes) {

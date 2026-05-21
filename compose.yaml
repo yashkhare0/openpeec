@@ -88,6 +88,57 @@ services:
       - .:/app
       - node_modules:/app/node_modules
 
+  codex-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: >
+      sh -lc "pnpm codex:bridge:start"
+    environment:
+      CODEX_BRIDGE_PORT: "8081"
+      CODEX_BRIDGE_API_KEY: ${CODEX_BRIDGE_API_KEY:-change-me}
+      CODEX_BRIDGE_MODEL: ${CODEX_BRIDGE_MODEL:-gpt-5.5}
+      CODEX_BRIDGE_REASONING: ${CODEX_BRIDGE_REASONING:-medium}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/health"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 12
+    ports:
+      - "8081:8081"
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules
+      - type: bind
+        source: ${USERPROFILE}/.codex
+        target: /root/.codex
+
+  prompt-generation:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: >
+      sh -lc "curl -sS -o /dev/null -w '%{http_code}' http://backend:3212/ | grep -Eq '^[234][0-9][0-9]$' &&
+      node scripts/run-convex-bootstrap.mjs &&
+      pnpm runner:prompt-generation"
+    environment:
+      VITE_CONVEX_URL: http://backend:3212
+      CONVEX_AGENT_MODE: anonymous
+      AI_BASE_URL: http://codex-bridge:8081/v1
+      AI_API_KEY: ${CODEX_BRIDGE_API_KEY:-change-me}
+      AI_MODEL: ${CODEX_BRIDGE_MODEL:-gpt-5.5}:${CODEX_BRIDGE_REASONING:-medium}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      backend:
+        condition: service_healthy
+      codex-bridge:
+        condition: service_healthy
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules
+
   runner-nodriver:
     profiles:
       - verify

@@ -17,12 +17,15 @@ const DEFAULT_LOCAL_CONVEX_URL = "http://127.0.0.1:3210";
 const DEFAULT_BRIDGE_BASE_URL = "http://127.0.0.1:8081/v1";
 const DEFAULT_BRIDGE_API_KEY = "change-me";
 const DEFAULT_BRIDGE_MODEL = "gpt-5.5:medium";
+const DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS = 30 * 60_000;
 
 function parseArgs(argv) {
   const args = {
     once: false,
     pollIntervalMs: 10000,
     maxConcurrent: 1,
+    staleThresholdMs: undefined,
+    staleRecoveryIntervalMs: undefined,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -38,6 +41,16 @@ function parseArgs(argv) {
     }
     if (token === "--max-concurrent") {
       args.maxConcurrent = Number(argv[index + 1] ?? args.maxConcurrent);
+      index += 1;
+      continue;
+    }
+    if (token === "--stale-threshold-ms") {
+      args.staleThresholdMs = Number(argv[index + 1]);
+      index += 1;
+      continue;
+    }
+    if (token === "--stale-recovery-interval-ms") {
+      args.staleRecoveryIntervalMs = Number(argv[index + 1]);
       index += 1;
     }
   }
@@ -105,6 +118,47 @@ async function resolveConvexUrl() {
   return (await resolveEnvValue("VITE_CONVEX_URL")) ?? DEFAULT_LOCAL_CONVEX_URL;
 }
 
+function isTransientConvexError(error) {
+  const haystack = errorMessage(error).toLowerCase();
+  return (
+    haystack.includes("fetch failed") ||
+    haystack.includes("failed to fetch") ||
+    haystack.includes("econnrefused") ||
+    haystack.includes("socket hang up") ||
+    haystack.includes("timeout") ||
+    haystack.includes("temporarily unavailable") ||
+    haystack.includes("could not find public function") ||
+    haystack.includes("did you forget to run")
+  );
+}
+
+function isStaleThresholdValidatorMismatch(error) {
+  const haystack = errorMessage(error).toLowerCase();
+  return (
+    haystack.includes("stalethresholdms") &&
+    (haystack.includes("extra field") ||
+      haystack.includes("unexpected field") ||
+      haystack.includes("object contains"))
+  );
+}
+
+async function waitForBackendReady(client, args) {
+  while (true) {
+    try {
+      await client.query(api.analytics.getQueueStatus, {});
+      return;
+    } catch (error) {
+      if (args.once) {
+        throw error;
+      }
+      console.warn(
+        `[prompt-generation] Convex not ready yet: ${errorMessage(error)}. Retrying in ${args.pollIntervalMs}ms`
+      );
+      await sleep(args.pollIntervalMs);
+    }
+  }
+}
+
 async function resolveBridgeConfig() {
   const baseUrl =
     (await resolveEnvValue("AI_BASE_URL")) ?? DEFAULT_BRIDGE_BASE_URL;
@@ -121,6 +175,7 @@ async function resolveBridgeConfig() {
     baseUrl: baseUrl.replace(/\/+$/, ""),
     apiKey,
     model,
+    requestTimeoutMs: DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS,
   };
 }
 
@@ -183,34 +238,50 @@ async function fetchWebsiteResearch(claimed) {
 }
 
 async function callBridge(bridge, claimed, websiteResearch) {
-  const response = await fetch(`${bridge.baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${bridge.apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: bridge.model,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a precise GEO/AEO prompt strategist. Return only valid JSON matching the schema.",
-        },
-        {
-          role: "user",
-          content: buildPromptGenerationPrompt(claimed, websiteResearch),
-        },
-      ],
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "entity_prompt_generation",
-          schema: promptGenerationSchema(),
-        },
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), bridge.requestTimeoutMs);
+
+  let response;
+  try {
+    response = await fetch(`${bridge.baseUrl}/chat/completions`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${bridge.apiKey}`,
+        "Content-Type": "application/json",
       },
-    }),
-  });
+      body: JSON.stringify({
+        model: bridge.model,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a precise GEO/AEO prompt strategist. Return only valid JSON matching the schema.",
+          },
+          {
+            role: "user",
+            content: buildPromptGenerationPrompt(claimed, websiteResearch),
+          },
+        ],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: "entity_prompt_generation",
+            schema: promptGenerationSchema(),
+          },
+        },
+      }),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error(
+        `Codex bridge request timed out after ${bridge.requestTimeoutMs}ms`
+      );
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 
   const body = await response.text();
   if (!response.ok) {
@@ -222,7 +293,60 @@ async function callBridge(bridge, claimed, websiteResearch) {
   return normalizePromptGenerationOutput(parseJsonContent(content));
 }
 
-async function processClaimedGeneration(client, bridge, claimed) {
+function startGenerationHeartbeat(client, generationId, runner, workerConfig) {
+  const intervalMs = Math.max(
+    10_000,
+    Math.min(60_000, Math.floor(workerConfig.staleThresholdMs / 3))
+  );
+  let heartbeatInFlight = false;
+
+  const beat = async () => {
+    if (heartbeatInFlight) {
+      return;
+    }
+    heartbeatInFlight = true;
+    try {
+      const result = await client.mutation(
+        api.analytics.heartbeatEntityPromptGeneration,
+        {
+          generationId,
+          runner,
+        }
+      );
+      if (!result.ok) {
+        console.warn(
+          `[prompt-generation] heartbeat skipped for ${String(generationId)}: ${result.status}`
+        );
+      }
+    } catch (error) {
+      console.warn(
+        `[prompt-generation] heartbeat failed for ${String(generationId)}: ${errorMessage(error)}`
+      );
+    } finally {
+      heartbeatInFlight = false;
+    }
+  };
+
+  const timer = setInterval(() => {
+    void beat();
+  }, intervalMs);
+
+  return () => clearInterval(timer);
+}
+
+async function processClaimedGeneration(
+  client,
+  bridge,
+  claimed,
+  runner,
+  workerConfig
+) {
+  const stopHeartbeat = startGenerationHeartbeat(
+    client,
+    claimed.generationId,
+    runner,
+    workerConfig
+  );
   try {
     const websiteResearch = await fetchWebsiteResearch(claimed);
     const result = await callBridge(bridge, claimed, websiteResearch);
@@ -243,6 +367,90 @@ async function processClaimedGeneration(client, bridge, claimed) {
       error: errorMessage(error),
     });
     throw error;
+  } finally {
+    stopHeartbeat();
+  }
+}
+
+function resolveWorkerConfig(args) {
+  return {
+    maxConcurrent: Math.max(1, Math.floor(args.maxConcurrent ?? 1)),
+    staleThresholdMs: Math.max(
+      60_000,
+      Math.floor(args.staleThresholdMs ?? 15 * 60_000)
+    ),
+    staleRecoveryIntervalMs: Math.max(
+      5_000,
+      Math.floor(args.staleRecoveryIntervalMs ?? 30_000)
+    ),
+  };
+}
+
+async function maybeRecoverStaleGenerations(client, workerConfig, state) {
+  const now = Date.now();
+  if (
+    state.lastRecoveryAt &&
+    now - state.lastRecoveryAt < workerConfig.staleRecoveryIntervalMs
+  ) {
+    return;
+  }
+
+  state.lastRecoveryAt = now;
+  let recovered;
+  try {
+    recovered = await client.mutation(
+      api.analytics.recoverStaleEntityPromptGenerations,
+      {
+        olderThanMs: workerConfig.staleThresholdMs,
+        runner: "local-codex-prompt-generation-worker",
+        error:
+          "Recovered stale prompt curation job after worker interruption or timeout watchdog.",
+      }
+    );
+  } catch (error) {
+    if (!isTransientConvexError(error)) {
+      throw error;
+    }
+    console.warn(
+      `[prompt-generation] Stale recovery is not ready yet: ${errorMessage(error)}`
+    );
+    return;
+  }
+  if (recovered.recoveredCount > 0) {
+    console.warn(
+      `[prompt-generation] Recovered ${recovered.recoveredCount} stale curation job(s).`
+    );
+  }
+}
+
+async function claimNextGeneration(client, runner, workerConfig, args) {
+  try {
+    return await client.mutation(
+      api.analytics.claimNextEntityPromptGeneration,
+      {
+        runner,
+        maxConcurrent: workerConfig.maxConcurrent,
+        staleThresholdMs: workerConfig.staleThresholdMs,
+      }
+    );
+  } catch (error) {
+    if (isStaleThresholdValidatorMismatch(error)) {
+      return await client.mutation(
+        api.analytics.claimNextEntityPromptGeneration,
+        {
+          runner,
+          maxConcurrent: workerConfig.maxConcurrent,
+        }
+      );
+    }
+    if (args.once || !isTransientConvexError(error)) {
+      throw error;
+    }
+    console.warn(
+      `[prompt-generation] Claim failed: ${errorMessage(error)}. Waiting for Convex and retrying.`
+    );
+    await waitForBackendReady(client, args);
+    return null;
   }
 }
 
@@ -251,8 +459,16 @@ async function main() {
   const client = new ConvexHttpClient(await resolveConvexUrl());
   const bridge = await resolveBridgeConfig();
   const runner = "local-codex-prompt-generation-worker";
+  const workerConfig = resolveWorkerConfig(args);
+  const state = {
+    lastRecoveryAt: 0,
+  };
+
+  await waitForBackendReady(client, args);
 
   while (true) {
+    await maybeRecoverStaleGenerations(client, workerConfig, state);
+
     if (!(await isBridgeAvailable(bridge))) {
       const message = `[prompt-generation] Codex bridge unavailable at ${bridge.baseUrl}; waiting before claiming jobs`;
       if (args.once) {
@@ -263,12 +479,11 @@ async function main() {
       continue;
     }
 
-    const claimed = await client.mutation(
-      api.analytics.claimNextEntityPromptGeneration,
-      {
-        runner,
-        maxConcurrent: args.maxConcurrent,
-      }
+    const claimed = await claimNextGeneration(
+      client,
+      runner,
+      workerConfig,
+      args
     );
 
     if (!claimed) {
@@ -280,7 +495,13 @@ async function main() {
     }
 
     try {
-      await processClaimedGeneration(client, bridge, claimed);
+      await processClaimedGeneration(
+        client,
+        bridge,
+        claimed,
+        runner,
+        workerConfig
+      );
       console.log(
         `[prompt-generation] generated prompts for ${claimed.entity.name}`
       );

@@ -30,9 +30,9 @@ test.describe("dashboard navigation (live Convex)", () => {
 
   test("prompts workspace loads table chrome", async ({ page }) => {
     await page.getByRole("button", { name: "Prompts" }).click();
-    await expect(
-      page.getByRole("button", { name: "New prompt" })
-    ).toBeVisible({ timeout: 45_000 });
+    await expect(page.getByRole("button", { name: "New prompt" })).toBeVisible({
+      timeout: 45_000,
+    });
     await expect(
       page.getByRole("columnheader", { name: "Prompt" })
     ).toBeVisible();

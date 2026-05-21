@@ -10,21 +10,19 @@ const RUNNER_DIR = path.dirname(__dirname);
 const NODRIVER_WORKER_SCRIPT = path.join(RUNNER_DIR, "nodriver-worker.py");
 
 export function resolveNodriverPython(browserOptions = {}) {
-  const projectNodriverPython = path.join(
-    RUNNER_DIR,
-    ".venv-nodriver",
-    "bin",
-    "python"
-  );
-  const bundledCodexPython = process.env.HOME
+  const home = process.env.HOME ?? process.env.USERPROFILE ?? null;
+  const projectNodriverPython =
+    process.platform === "win32"
+      ? path.join(RUNNER_DIR, ".venv-nodriver", "Scripts", "python.exe")
+      : path.join(RUNNER_DIR, ".venv-nodriver", "bin", "python");
+  const bundledCodexPython = home
     ? path.join(
-        process.env.HOME,
+        home,
         ".cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3"
       )
     : null;
-  const localPython312 = process.env.HOME
-    ? path.join(process.env.HOME, ".local/bin/python3.12")
-    : null;
+  const localPython312 = home ? path.join(home, ".local/bin/python3.12") : null;
+  const systemPython = process.platform === "win32" ? "python" : "python3";
   return (
     browserOptions.nodriver?.python ??
     process.env.OPENPEEC_NODRIVER_PYTHON ??
@@ -35,7 +33,7 @@ export function resolveNodriverPython(browserOptions = {}) {
     (bundledCodexPython && fs.existsSync(bundledCodexPython)
       ? bundledCodexPython
       : null) ??
-    "python3"
+    systemPython
   );
 }
 

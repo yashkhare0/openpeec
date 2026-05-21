@@ -36,7 +36,10 @@ type TooltipFocusableProps = {
   className?: string;
 };
 
-const VARIANT_CLASSES: Record<NonNullable<TooltipFocusableProps["variant"]>, string> = {
+const VARIANT_CLASSES: Record<
+  NonNullable<TooltipFocusableProps["variant"]>,
+  string
+> = {
   help: "inline-flex w-fit cursor-help rounded-sm border-0 bg-transparent p-0 text-left outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
   icon: "text-muted-foreground hover:text-foreground inline-flex size-5 items-center justify-center rounded-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
 };

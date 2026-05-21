@@ -81,7 +81,10 @@ function clipText(value: string, maxLength: number) {
   return `${value.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
 }
 
-const ansiColorEscape = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+const ansiColorEscape = new RegExp(
+  `${String.fromCharCode(27)}\\[[0-9;]*m`,
+  "g"
+);
 
 function stripAnsi(value: string) {
   return value.replace(ansiColorEscape, "");

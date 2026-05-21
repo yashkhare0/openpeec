@@ -11,6 +11,8 @@ dist-ssr
 explorations
 node_modules
 .pnpm-store/
+.codex-temp/
+.serena/
 playground-temp
 temp
 .eslintcache

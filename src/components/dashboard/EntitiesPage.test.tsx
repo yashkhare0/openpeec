@@ -106,6 +106,7 @@ function defaultProps() {
     onQueueEntityPromptGeneration: vi.fn().mockResolvedValue("generation_3"),
     onTriggerEntityPromptsNow: vi.fn().mockResolvedValue({ queuedCount: 2 }),
     onOpenPromptsForEntity: vi.fn(),
+    onOpenEntity: vi.fn(),
     onOpenRun: vi.fn(),
   };
 }

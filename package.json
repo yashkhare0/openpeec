@@ -2,8 +2,14 @@
   "name": "openpeec",
   "private": true,
   "version": "0.0.0",
+  "packageManager": "pnpm@11.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=11.1.0"
+  },
   "scripts": {
+    "doctor": "node scripts/doctor.mjs",
     "predev": "node runner/install-camoufox.mjs && node runner/install-buster.mjs",
     "dev": "npm-run-all --parallel dev:backend dev:frontend dev:runner dev:prompt-generation",
     "kill": "node scripts/kill-dev.mjs",
@@ -20,10 +26,12 @@
     "test": "vitest",
     "test:once": "vitest run",
     "test:e2e": "playwright test",
-    "test:e2e:vite-only": "OPENPEEC_E2E_LIVE=0 playwright test",
+    "test:e2e:vite-only": "node scripts/playwright-vite-only.mjs",
     "test:e2e:headed": "playwright test --headed",
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
     "test:coverage": "vitest run --coverage --coverage.reporter=text",
+    "check:local": "pnpm format:check && pnpm typecheck && pnpm lint && pnpm test:once",
+    "check:ci": "pnpm check:local && pnpm test:e2e:vite-only",
     "check": "pnpm format:check && pnpm typecheck && pnpm lint && pnpm test:once && pnpm test:e2e",
     "runner:monitor": "node runner/run-monitor.mjs",
     "runner:monitor:example": "node runner/run-monitor.mjs --config runner/example.monitor.json --output runner/last-run.json",
@@ -51,6 +59,7 @@
     "runner:prompt-generation:once": "node runner/process-entity-prompt-generations.mjs --once",
     "codex:bridge:setup": "tsx src/cli/codex-bridge-setup.ts",
     "codex:bridge:start": "tsx src/cli/codex-bridge-start.ts",
+    "codex:review-hook": "node .codex/hooks/stop-review.mjs",
     "docker:dev": "docker compose up --build",
     "docker:nodriver:fixture": "docker compose run --build --rm runner-nodriver"
   },
