@@ -12,7 +12,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { TooltipText } from "@/components/ui/tooltip-text";
 import { cn } from "@/lib/utils";
+
+export type SiteHeaderBreadcrumb = {
+  label: string;
+  onClick?: () => void;
+  description?: string;
+};
 
 export function SiteHeader({
   searchValue,
@@ -27,7 +34,7 @@ export function SiteHeader({
   searchPlaceholder?: string;
   searchLabel?: string;
   action?: ReactNode;
-  breadcrumbs?: Array<{ label: string; onClick?: () => void }>;
+  breadcrumbs?: SiteHeaderBreadcrumb[];
 }) {
   const [searchOpen, setSearchOpen] = useState(Boolean(searchValue));
   const inputRef = useRef<HTMLInputElement>(null);
@@ -78,12 +85,26 @@ export function SiteHeader({
                           )}
                         >
                           {isLast || !item.onClick ? (
-                            <BreadcrumbPage
-                              className="block truncate"
-                              title={item.label}
-                            >
-                              {item.label}
-                            </BreadcrumbPage>
+                            item.description ? (
+                              <TooltipText
+                                content={item.description}
+                                className="text-foreground block min-w-0 truncate font-normal"
+                                data-slot="breadcrumb-page"
+                                role="link"
+                                aria-disabled="true"
+                                aria-current={isLast ? "page" : undefined}
+                                title={item.label}
+                              >
+                                {item.label}
+                              </TooltipText>
+                            ) : (
+                              <BreadcrumbPage
+                                className="block min-w-0 truncate"
+                                title={item.label}
+                              >
+                                {item.label}
+                              </BreadcrumbPage>
+                            )
                           ) : (
                             <BreadcrumbLink
                               asChild
