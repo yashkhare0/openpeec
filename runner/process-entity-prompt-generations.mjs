@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
+import { pathToFileURL } from "node:url";
 
 import { ConvexHttpClient } from "convex/browser";
 
@@ -118,14 +119,18 @@ async function resolveConvexUrl() {
   return (await resolveEnvValue("VITE_CONVEX_URL")) ?? DEFAULT_LOCAL_CONVEX_URL;
 }
 
-function isTransientConvexError(error) {
+export function isTransientConvexError(error) {
   const haystack = errorMessage(error).toLowerCase();
   return (
     haystack.includes("fetch failed") ||
     haystack.includes("failed to fetch") ||
+    haystack.includes("networkerror") ||
+    haystack.includes("network error") ||
     haystack.includes("econnrefused") ||
     haystack.includes("socket hang up") ||
     haystack.includes("timeout") ||
+    haystack.includes("timed out") ||
+    haystack.includes("maximum duration") ||
     haystack.includes("temporarily unavailable") ||
     haystack.includes("could not find public function") ||
     haystack.includes("did you forget to run")
@@ -237,6 +242,48 @@ async function fetchWebsiteResearch(claimed) {
   }
 }
 
+function parseSseChatContent(body) {
+  let content = "";
+  for (const block of body.split(/\r?\n\r?\n/)) {
+    for (const line of block.split(/\r?\n/)) {
+      if (!line.startsWith("data:")) {
+        continue;
+      }
+      const data = line.slice("data:".length).trim();
+      if (!data || data === "[DONE]") {
+        continue;
+      }
+
+      const payload = JSON.parse(data);
+      if (payload?.error?.message) {
+        throw new Error(
+          `Codex bridge request failed: ${payload.error.message}`
+        );
+      }
+
+      const choice = payload?.choices?.[0];
+      const deltaContent = choice?.delta?.content;
+      const messageContent = choice?.message?.content;
+      if (typeof deltaContent === "string") {
+        content += deltaContent;
+      }
+      if (typeof messageContent === "string") {
+        content += messageContent;
+      }
+    }
+  }
+  return content;
+}
+
+export function parseChatCompletionContent(body, contentType = "") {
+  if (contentType.toLowerCase().includes("text/event-stream")) {
+    return parseSseChatContent(body);
+  }
+
+  const payload = JSON.parse(body);
+  return payload?.choices?.[0]?.message?.content ?? "";
+}
+
 async function callBridge(bridge, claimed, websiteResearch) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), bridge.requestTimeoutMs);
@@ -270,6 +317,7 @@ async function callBridge(bridge, claimed, websiteResearch) {
             schema: promptGenerationSchema(),
           },
         },
+        stream: true,
       }),
     });
   } catch (error) {
@@ -288,8 +336,10 @@ async function callBridge(bridge, claimed, websiteResearch) {
     throw new Error(`Codex bridge request failed: ${response.status} ${body}`);
   }
 
-  const payload = JSON.parse(body);
-  const content = payload?.choices?.[0]?.message?.content;
+  const content = parseChatCompletionContent(
+    body,
+    response.headers.get("content-type") ?? ""
+  );
   return normalizePromptGenerationOutput(parseJsonContent(content));
 }
 
@@ -517,4 +567,12 @@ async function main() {
   }
 }
 
-await main();
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main().catch((error) => {
+    console.error(`[prompt-generation] ${errorMessage(error)}`);
+    process.exit(1);
+  });
+}

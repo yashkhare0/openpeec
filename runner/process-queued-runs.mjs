@@ -413,9 +413,9 @@ export async function maybeRecoverStaleRuns(client, workerConfig, state) {
   }
 }
 
-async function claimNextRunGroup(client, workerConfig, cliArgs) {
+async function claimNextRun(client, workerConfig, cliArgs) {
   try {
-    return await client.mutation(api.analytics.claimNextQueuedPromptRunGroup, {
+    return await client.mutation(api.analytics.claimNextQueuedPromptRun, {
       runner: workerConfig.runnerName,
       browserEngine: workerConfig.browserEngine,
       maxConcurrent: workerConfig.maxConcurrent,
@@ -567,21 +567,21 @@ async function main() {
         }
 
         workerState.lastPreflightReason = null;
-        const claimedGroup = await claimNextRunGroup(
+        const claimedRun = await claimNextRun(
           client,
           workerConfig,
           cliArgs
         );
-        if (!claimedGroup) {
+        if (!claimedRun) {
           break;
         }
 
         claimedAny = true;
         let task;
-        task = processClaimedRunGroup(
+        task = processClaimedRun(
           client,
           baseConfig,
-          claimedGroup,
+          claimedRun,
           cliArgs,
           workerConfig
         )
