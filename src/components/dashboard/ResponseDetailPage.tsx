@@ -21,6 +21,7 @@ import { statusTone as toneClass, type StatusTone } from "@/lib/statusTone";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { clickableTableRowClassName } from "./components/InfoTooltip";
 import { InlineEmpty } from "./components/EmptyState";
+import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import {
   DashboardCardSkeleton,
   DashboardListSkeleton,
@@ -353,15 +354,10 @@ export function ResponseDetailPage({
                   : ""}
               </span>
             </div>
-            <div>
-              <h1 className="text-2xl leading-tight font-semibold tracking-normal">
-                {displayTitle}
-              </h1>
-              <p className="text-muted-foreground mt-2 text-sm">
-                {formatFreshness(runDetail.run.startedAt)} -{" "}
-                {formatSessionMode(runDetail.run.sessionMode)}
-              </p>
-            </div>
+            <p className="text-muted-foreground text-sm">
+              {formatFreshness(runDetail.run.startedAt)} -{" "}
+              {formatSessionMode(runDetail.run.sessionMode)}
+            </p>
           </div>
 
           {hasRunActions ? (
@@ -397,16 +393,17 @@ export function ResponseDetailPage({
                 </Button>
               ) : null}
               {isQueuedRun && onDeleteRun ? (
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => {
-                    void onDeleteRun(runDetail.run._id);
-                  }}
+                <DeleteConfirmationDialog
+                  title="Delete queued run?"
+                  description="This will permanently delete this queued run."
+                  confirmLabel="Delete run"
+                  onConfirm={() => onDeleteRun(runDetail.run._id)}
                 >
-                  <Trash2Icon data-icon="inline-start" />
-                  Delete run
-                </Button>
+                  <Button variant="destructive" size="sm">
+                    <Trash2Icon data-icon="inline-start" />
+                    Delete run
+                  </Button>
+                </DeleteConfirmationDialog>
               ) : null}
             </div>
           ) : null}

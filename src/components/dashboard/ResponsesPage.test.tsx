@@ -122,6 +122,7 @@ describe("ResponsesPage", () => {
     await user.click(
       screen.getByRole("menuitem", { name: /delete queued run/i })
     );
+    await user.click(screen.getByRole("button", { name: /delete run/i }));
     expect(onDeleteRun).toHaveBeenCalledWith("run_1");
   });
 });

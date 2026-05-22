@@ -176,6 +176,7 @@ describe("ResponseDetailPage", () => {
     expect(onCancelRun).toHaveBeenCalledWith("run_queued");
 
     await user.click(screen.getByRole("button", { name: /delete run/i }));
+    await user.click(screen.getByRole("button", { name: /delete run/i }));
     expect(onDeleteRun).toHaveBeenCalledWith("run_queued");
   });
 });

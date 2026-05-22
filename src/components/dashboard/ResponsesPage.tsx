@@ -51,13 +51,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { TooltipText } from "@/components/ui/tooltip-text";
 import { cn } from "@/lib/utils";
 import { InlineEmpty } from "./components/EmptyState";
-import {
-  clickableTableRowClassName,
-  InfoTooltip,
-} from "./components/InfoTooltip";
+import { clickableTableRowClassName } from "./components/InfoTooltip";
 import { DashboardTableCardSkeleton } from "./components/LoadingState";
+import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 
 type ResponseRow = {
   _id: Id<"promptRuns">;
@@ -204,19 +203,16 @@ export function ResponsesPage({
                       <TableHead>Summary</TableHead>
                       <TableHead className="text-right">
                         <span className="inline-flex items-center justify-end gap-1">
-                          Sources
-                          <InfoTooltip label="Sources definition">
-                            Captured source links. Falls back to citations when
-                            unavailable.
-                          </InfoTooltip>
+                          <TooltipText content="Captured source links. Falls back to citations when unavailable.">
+                            Sources
+                          </TooltipText>
                         </span>
                       </TableHead>
                       <TableHead className="text-right">
                         <span className="inline-flex items-center justify-end gap-1">
-                          Citation
-                          <InfoTooltip label="Citation quality definition">
-                            0-100 evidence quality score.
-                          </InfoTooltip>
+                          <TooltipText content="0-100 evidence quality score.">
+                            Citation
+                          </TooltipText>
                         </span>
                       </TableHead>
                       <TableHead>
@@ -390,6 +386,7 @@ function ResponseActions({
   onTriggerSelectedNow: TriggerSelectedPromptsNow;
 }) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [selectedProviderSlugs, setSelectedProviderSlugs] = useState<string[]>(
     []
   );
@@ -492,7 +489,7 @@ function ResponseActions({
                 {canDelete ? (
                   <DropdownMenuItem
                     variant="destructive"
-                    onClick={() => void onDeleteRun(run._id)}
+                    onClick={() => setDeleteOpen(true)}
                   >
                     <Trash2 />
                     Delete queued run
@@ -503,6 +500,14 @@ function ResponseActions({
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
+      <DeleteConfirmationDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title="Delete queued run?"
+        description={`This will permanently delete the queued run for "${run.promptExcerpt}".`}
+        confirmLabel="Delete run"
+        onConfirm={() => onDeleteRun(run._id)}
+      />
 
       <Dialog open={advancedOpen} onOpenChange={setAdvancedOpen}>
         <DialogContent onClick={(event) => event.stopPropagation()}>
