@@ -5,7 +5,6 @@ import {
   Bot,
   MoreHorizontal,
   Play,
-  Plus,
   RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -32,13 +31,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
   Table,
   TableBody,
   TableCell,
@@ -47,12 +39,13 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { TooltipText } from "@/components/ui/tooltip-text";
 import { cn } from "@/lib/utils";
-import { statusTone } from "@/lib/statusTone";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { InlineEmpty } from "./components/EmptyState";
 import { clickableTableRowClassName } from "./components/InfoTooltip";
 import { DashboardTableCardSkeleton } from "./components/LoadingState";
+import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 
 type TrackedKind = "brand" | "competitor" | "product" | "feature" | "other";
 type GenerationStatus = "queued" | "running" | "success" | "failed";
@@ -136,6 +129,8 @@ type EntitiesPageProps = {
   loading?: boolean;
   data?: EntityVisibilityData;
   searchValue: string;
+  createOpen?: boolean;
+  onCreateOpenChange?: (open: boolean) => void;
   onCreateEntity: (args: CreateEntityArgs) => Promise<{
     entityId: Id<"trackedEntities">;
     generationId: Id<"entityPromptGenerationRuns">;
@@ -143,6 +138,9 @@ type EntitiesPageProps = {
   onUpdateEntity: (args: {
     id: Id<"trackedEntities">;
     name?: string;
+    kind?: TrackedKind;
+    aliases?: string[];
+    ownedDomains?: string[];
     active?: boolean;
   }) => Promise<Id<"trackedEntities">>;
   onDeleteEntity: (args: {
@@ -163,13 +161,8 @@ type EntitiesPageProps = {
   onOpenRun: (runId: Id<"promptRuns">) => void;
 };
 
-const trackedKindOptions: TrackedKind[] = [
-  "brand",
-  "competitor",
-  "product",
-  "feature",
-  "other",
-];
+const createEntityDescription =
+  "Entity creation queues Codex to draft categorised GEO/AEO prompt groups.";
 
 function parseCommaList(value: string): string[] {
   return value
@@ -200,11 +193,6 @@ function formatFreshness(timestamp: number | undefined): string {
   return `${Math.round(hours / 24)}d ago`;
 }
 
-function formatScore(value: number | undefined): string {
-  if (typeof value !== "number") return "-";
-  return String(Math.round(value));
-}
-
 function formatPercent(value: number | undefined): string {
   if (typeof value !== "number") return "-";
   return `${Math.round(value)}%`;
@@ -226,11 +214,25 @@ function generationLabel(generation: EntityRow["latestGeneration"]) {
   return titleCase(generation.status);
 }
 
-function generationTone(generation: EntityRow["latestGeneration"]) {
-  if (!generation) return "secondary" as const;
-  if (generation.status === "success") return "default" as const;
-  if (generation.status === "failed") return "destructive" as const;
-  return "secondary" as const;
+function curationStatusLabel(generation: EntityRow["latestGeneration"]) {
+  if (!generation) return "Not queued";
+  if (generation.status === "success") return "Curated";
+  return titleCase(generation.status);
+}
+
+function curationFreshnessLabel(generation: EntityRow["latestGeneration"]) {
+  if (!generation) return null;
+  const timestamp =
+    generation.finishedAt ?? generation.startedAt ?? generation.queuedAt;
+  const prefix =
+    generation.status === "queued"
+      ? "Queued"
+      : generation.status === "running"
+        ? "Started"
+        : generation.status === "failed"
+          ? "Failed"
+          : "Updated";
+  return `${prefix} ${formatFreshness(timestamp)}`;
 }
 
 function CreateEntityDialog({
@@ -243,7 +245,6 @@ function CreateEntityDialog({
   onCreateEntity: EntitiesPageProps["onCreateEntity"];
 }) {
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<TrackedKind>("brand");
   const [website, setWebsite] = useState("");
   const [aliases, setAliases] = useState("");
   const [researchSummary, setResearchSummary] = useState("");
@@ -251,7 +252,6 @@ function CreateEntityDialog({
 
   const reset = () => {
     setName("");
-    setKind("brand");
     setWebsite("");
     setAliases("");
     setResearchSummary("");
@@ -271,7 +271,7 @@ function CreateEntityDialog({
       setCreating(true);
       const result = await onCreateEntity({
         name: trimmedName,
-        kind,
+        kind: "brand",
         aliases: parseCommaList(aliases),
         ownedDomains: ownedDomains.length ? ownedDomains : undefined,
         websiteUrl,
@@ -299,10 +299,13 @@ function CreateEntityDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>New tracked entity</DialogTitle>
-          <DialogDescription>
-            Entity creation queues Codex to draft categorised GEO/AEO prompt
-            groups.
+          <DialogTitle>
+            <TooltipText content={createEntityDescription}>
+              New tracked entity
+            </TooltipText>
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            {createEntityDescription}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
@@ -314,24 +317,6 @@ function CreateEntityDialog({
               onChange={(event) => setName(event.target.value)}
               placeholder="e.g. OpenPeec"
             />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="entity-kind">Kind</Label>
-            <Select
-              value={kind}
-              onValueChange={(value) => setKind(value as TrackedKind)}
-            >
-              <SelectTrigger id="entity-kind">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {trackedKindOptions.map((option) => (
-                  <SelectItem key={option} value={option}>
-                    {titleCase(option)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
           </div>
           <div className="grid gap-2">
             <Label htmlFor="entity-website">Website / owned domains</Label>
@@ -395,6 +380,8 @@ export function EntitiesPage({
   loading = false,
   data,
   searchValue,
+  createOpen,
+  onCreateOpenChange,
   onCreateEntity,
   onUpdateEntity,
   onDeleteEntity,
@@ -404,7 +391,10 @@ export function EntitiesPage({
   onOpenEntity,
   onOpenRun,
 }: EntitiesPageProps) {
-  const [createOpen, setCreateOpen] = useState(false);
+  const [internalCreateOpen, setInternalCreateOpen] = useState(false);
+  const [entityToDelete, setEntityToDelete] = useState<EntityRow | null>(null);
+  const isCreateOpen = createOpen ?? internalCreateOpen;
+  const setCreateOpen = onCreateOpenChange ?? setInternalCreateOpen;
   const needle = searchValue.trim().toLowerCase();
   const meta = data?.meta;
   const hasRecentMentionData = (data?.recentMentions.length ?? 0) > 0;
@@ -482,7 +472,6 @@ export function EntitiesPage({
   };
 
   const deleteEntity = async (entity: EntityRow) => {
-    if (!window.confirm(`Delete ${entity.name}?`)) return;
     try {
       await onDeleteEntity({ id: entity._id });
       toast.success("Entity deleted.");
@@ -494,59 +483,54 @@ export function EntitiesPage({
   return (
     <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
       <CreateEntityDialog
-        open={createOpen}
+        open={isCreateOpen}
         onOpenChange={setCreateOpen}
         onCreateEntity={onCreateEntity}
       />
-
-      <div className="px-4 lg:px-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 space-y-2">
-            <h1 className="text-xl font-semibold tracking-normal">Entities</h1>
-            <p className="text-muted-foreground text-sm">
-              Manage brands and competitors, then curate GEO/AEO prompts.
-            </p>
-            <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-sm">
-              <SummaryStat
-                value={String(meta?.activeEntityCount ?? 0)}
-                label="active"
-              />
-              <SummaryStat
-                value={String(meta?.competitorCount ?? 0)}
-                label="competitors"
-              />
-              <SummaryStat
-                value={String(meta?.promptCount ?? 0)}
-                label="prompts"
-              />
-              <SummaryStat
-                value={String(meta?.mentionCount ?? 0)}
-                label="mentions"
-              />
-              <SummaryStat
-                value={String(meta?.citationCount ?? 0)}
-                label="citations"
-              />
-            </div>
-          </div>
-          <Button
-            type="button"
-            className="h-10 sm:h-8"
-            onClick={() => setCreateOpen(true)}
-          >
-            <Plus data-icon="inline-start" />
-            New entity
-          </Button>
-        </div>
-      </div>
+      <DeleteConfirmationDialog
+        open={entityToDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setEntityToDelete(null);
+        }}
+        title="Delete entity?"
+        description={`This will permanently delete ${
+          entityToDelete?.name ?? "this entity"
+        } and remove it from tracking.`}
+        confirmLabel="Delete entity"
+        onConfirm={() =>
+          entityToDelete ? deleteEntity(entityToDelete) : undefined
+        }
+      />
 
       <div className="px-4 lg:px-6">
         {loading ? (
           <DashboardTableCardSkeleton titleWidth="w-20" rows={6} columns={5} />
         ) : (
           <Card>
-            <CardHeader className="border-b">
+            <CardHeader className="gap-3 border-b sm:flex sm:items-center sm:justify-between">
               <CardTitle>Tracked entities</CardTitle>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <SummaryStat
+                  value={String(meta?.activeEntityCount ?? 0)}
+                  label="active"
+                />
+                <SummaryStat
+                  value={String(meta?.competitorCount ?? 0)}
+                  label="competitors"
+                />
+                <SummaryStat
+                  value={String(meta?.promptCount ?? 0)}
+                  label="prompts"
+                />
+                <SummaryStat
+                  value={String(meta?.mentionCount ?? 0)}
+                  label="mentions"
+                />
+                <SummaryStat
+                  value={String(meta?.citationCount ?? 0)}
+                  label="citations"
+                />
+              </div>
             </CardHeader>
             <CardContent>
               {filteredEntities.length === 0 ? (
@@ -571,13 +555,16 @@ export function EntitiesPage({
                             onRun={() => void runEntity(entity)}
                             onRename={() => void renameEntity(entity)}
                             onToggle={() => void toggleEntity(entity)}
-                            onDelete={() => void deleteEntity(entity)}
+                            onDelete={() => setEntityToDelete(entity)}
                           />
                         </div>
                         <div className="mt-4 grid gap-4 min-[420px]:grid-cols-2">
                           <div className="min-w-0 space-y-2">
                             <Eyebrow>Prompts</Eyebrow>
-                            <EntityPromptSummary entity={entity} />
+                            <EntityPromptSummary
+                              entity={entity}
+                              onOpen={() => onOpenPromptsForEntity(entity)}
+                            />
                           </div>
                           <div className="min-w-0 space-y-2">
                             <Eyebrow>Curation</Eyebrow>
@@ -608,7 +595,10 @@ export function EntitiesPage({
                             />
                           </TableCell>
                           <TableCell className="min-w-[120px]">
-                            <EntityPromptSummary entity={entity} />
+                            <EntityPromptSummary
+                              entity={entity}
+                              onOpen={() => onOpenPromptsForEntity(entity)}
+                            />
                           </TableCell>
                           <TableCell className="w-[124px]">
                             <EntityCurationSummary entity={entity} />
@@ -623,7 +613,7 @@ export function EntitiesPage({
                               onRun={() => void runEntity(entity)}
                               onRename={() => void renameEntity(entity)}
                               onToggle={() => void toggleEntity(entity)}
-                              onDelete={() => void deleteEntity(entity)}
+                              onDelete={() => setEntityToDelete(entity)}
                             />
                           </TableCell>
                         </TableRow>
@@ -738,7 +728,7 @@ export function EntitiesPage({
 
 function SummaryStat({ label, value }: { label: string; value: string }) {
   return (
-    <span className="inline-flex items-center gap-1">
+    <span className="bg-muted/50 text-muted-foreground inline-flex h-6 items-center gap-1 rounded-md border px-2 text-xs">
       <span className="text-foreground font-medium tabular-nums">{value}</span>
       <span>{label}</span>
     </span>
@@ -766,63 +756,63 @@ function EntityMeta({
         ) : (
           <span className="truncate font-medium">{entity.name}</span>
         )}
-        <Badge variant={entity.active ? "default" : "secondary"}>
-          {entity.active ? "Active" : "Paused"}
-        </Badge>
-      </div>
-      <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
-        <span>{titleCase(entity.kind)}</span>
-        <span>{entity.slug}</span>
-        {entity.ownedDomains.slice(0, 2).map((domain) => (
-          <Badge key={domain} variant="outline">
-            {domain}
-          </Badge>
-        ))}
-        {entity.mentionCount > 0 || entity.citationCount > 0 ? (
-          <span>
-            {entity.mentionCount} mentions · {entity.citationCount} citations
-          </span>
-        ) : null}
-        {typeof entity.averageVisibility === "number" ||
-        typeof entity.averageCitationQuality === "number" ? (
-          <span>
-            visibility {formatScore(entity.averageVisibility)} · CQ{" "}
-            {formatScore(entity.averageCitationQuality)}
-          </span>
-        ) : null}
       </div>
     </div>
   );
 }
 
-function EntityPromptSummary({ entity }: { entity: EntityRow }) {
+function EntityPromptSummary({
+  entity,
+  onOpen,
+}: {
+  entity: EntityRow;
+  onOpen?: () => void;
+}) {
+  const label = (
+    <>
+      <span className="font-medium">{entity.promptGroupCount}</span> groups /{" "}
+      <span className="font-medium">{entity.promptCount}</span> prompts
+    </>
+  );
+
   return (
     <div className="flex flex-col gap-2">
       <div className="text-sm">
-        <span className="font-medium">{entity.promptGroupCount}</span> groups /{" "}
-        <span className="font-medium">{entity.promptCount}</span> prompts
+        {onOpen ? (
+          <button
+            type="button"
+            onClick={onOpen}
+            className="focus-visible:ring-ring rounded-sm text-left underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none"
+            aria-label={`Open prompts for ${entity.name}`}
+          >
+            {label}
+          </button>
+        ) : (
+          label
+        )}
       </div>
     </div>
   );
 }
 
 function EntityCurationSummary({ entity }: { entity: EntityRow }) {
+  const generation = entity.latestGeneration;
+  const freshness = curationFreshnessLabel(generation);
+
   return (
-    <div className="flex flex-col gap-1">
-      <Badge
-        variant={generationTone(entity.latestGeneration)}
+    <div className="flex flex-col gap-0.5">
+      <span
         className={cn(
-          "w-fit",
-          entity.latestGeneration?.status === "success" &&
-            statusTone("success", "subtle")
+          "text-sm font-medium",
+          generation?.status === "failed" && "text-destructive",
+          generation?.status === "running" && "text-info",
+          generation?.status === "queued" && "text-muted-foreground"
         )}
       >
-        {generationLabel(entity.latestGeneration)}
-      </Badge>
-      {entity.latestRunAt ? (
-        <span className="text-muted-foreground text-xs">
-          Ran {formatFreshness(entity.latestRunAt)}
-        </span>
+        {curationStatusLabel(generation)}
+      </span>
+      {freshness ? (
+        <span className="text-muted-foreground text-xs">{freshness}</span>
       ) : null}
     </div>
   );

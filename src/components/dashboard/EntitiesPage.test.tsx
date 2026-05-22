@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Id } from "../../../convex/_generated/dataModel";
 
+import { TooltipProvider } from "@/components/ui/tooltip";
+
 import { EntitiesPage } from "./EntitiesPage";
 
 const toast = vi.hoisted(() => ({
@@ -33,6 +35,10 @@ vi.mock("@/components/ui/dialog", () => ({
   ),
   DialogTitle: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
+
+function renderWithTooltipProvider(children: ReactNode) {
+  return render(<TooltipProvider>{children}</TooltipProvider>);
+}
 
 const entity = {
   _id: "entity_1" as Id<"trackedEntities">,
@@ -118,24 +124,39 @@ describe("EntitiesPage", () => {
   });
 
   it("renders tracked entity and mention tables", () => {
-    render(<EntitiesPage {...defaultProps()} />);
+    renderWithTooltipProvider(<EntitiesPage {...defaultProps()} />);
 
-    expect(screen.getByRole("heading", { name: "Entities" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Entities" })).toBeNull();
+    expect(screen.getByText("Tracked entities")).toBeTruthy();
     expect(screen.getAllByText("OpenPeec").length).toBeGreaterThan(1);
-    expect(screen.getAllByText("2 groups, 8 prompts").length).toBeGreaterThan(
-      0
-    );
+    expect(screen.queryByText("2 groups, 8 prompts")).toBeNull();
+    expect(screen.getAllByText("Curated").length).toBeGreaterThan(0);
     expect(screen.getByText("Best AI visibility tools")).toBeTruthy();
     expect(screen.getByText("OpenAI")).toBeTruthy();
+  });
+
+  it("opens prompts from the prompt summary data item", async () => {
+    const user = userEvent.setup();
+    const props = defaultProps();
+
+    renderWithTooltipProvider(<EntitiesPage {...props} />);
+
+    await user.click(
+      screen.getAllByRole("button", {
+        name: /open prompts for openpeec/i,
+      })[0]
+    );
+
+    expect(props.onOpenPromptsForEntity).toHaveBeenCalledWith(entity);
   });
 
   it("creates an entity and queues Codex prompt curation", async () => {
     const user = userEvent.setup();
     const props = defaultProps();
 
-    render(<EntitiesPage {...props} />);
+    renderWithTooltipProvider(<EntitiesPage {...props} createOpen />);
 
-    await user.click(screen.getByRole("button", { name: /new entity/i }));
+    expect(screen.queryByText("Kind")).toBeNull();
     await user.type(screen.getByLabelText(/entity name/i), "Acme Analytics");
     await user.type(
       screen.getByLabelText(/website \/ owned domains/i),
