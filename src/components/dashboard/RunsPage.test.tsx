@@ -45,6 +45,7 @@ function renderRunsPage(props: Partial<ComponentProps<typeof RunsPage>> = {}) {
         groups={[baseGroup]}
         searchValue=""
         statusFilters={[]}
+        onStatusFiltersChange={vi.fn()}
         selectedRunGroupId={null}
         onOpenRun={vi.fn()}
         onOpenRunGroup={vi.fn()}
@@ -126,7 +127,7 @@ describe("RunsPage", () => {
     expect(cells[2]?.textContent).not.toContain("Camoufox");
   });
 
-  it("filters runs from header-owned search and status values", () => {
+  it("filters runs from search and status values", () => {
     renderRunsPage({
       searchValue: "blocked provider",
       statusFilters: ["blocked"],
@@ -153,6 +154,20 @@ describe("RunsPage", () => {
 
     expect(screen.getByText("Blocked provider flow")).toBeTruthy();
     expect(screen.queryByText("Best AI visibility tools")).toBeNull();
+  });
+
+  it("updates status filters from the shared filter dropdown", async () => {
+    const user = userEvent.setup();
+    const onStatusFiltersChange = vi.fn();
+
+    renderRunsPage({ onStatusFiltersChange });
+
+    await user.click(
+      screen.getByRole("button", { name: /filter runs by status/i })
+    );
+    await user.click(screen.getByRole("checkbox", { name: "Blocked" }));
+
+    expect(onStatusFiltersChange).toHaveBeenCalledWith(["blocked"]);
   });
 
   it("derives older provider engines from the runner name in details", async () => {
@@ -244,6 +259,7 @@ describe("RunsPage", () => {
 
     await user.click(screen.getByLabelText(/actions for queued runs/i));
     await user.click(screen.getByRole("menuitem", { name: /delete queued/i }));
+    await user.click(screen.getByRole("button", { name: /delete queued/i }));
     expect(onDeleteRuns).toHaveBeenCalledWith(["run_1"]);
   });
 

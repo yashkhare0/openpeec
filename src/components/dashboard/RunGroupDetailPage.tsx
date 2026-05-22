@@ -150,17 +150,17 @@ export function RunGroupDetailPage({
     <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
       <div className="flex flex-col gap-4 px-4 lg:px-6">
         <section className="flex flex-col gap-4 border-b pb-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h1 className="text-xl leading-tight font-semibold">
-                {promptTitle}
-              </h1>
-              {showPromptText ? (
-                <p className="text-muted-foreground mt-2 line-clamp-2 max-w-3xl text-sm">
-                  {promptText}
-                </p>
-              ) : null}
-            </div>
+          <div
+            className={cn(
+              "flex flex-wrap items-start gap-3",
+              showPromptText ? "justify-between" : "justify-end"
+            )}
+          >
+            {showPromptText ? (
+              <p className="text-muted-foreground line-clamp-2 max-w-3xl min-w-0 text-sm">
+                {promptText}
+              </p>
+            ) : null}
             <Badge
               variant="outline"
               className={statusTone(runGroupDetail.group.status)}

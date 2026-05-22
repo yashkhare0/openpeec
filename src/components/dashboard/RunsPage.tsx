@@ -1,4 +1,4 @@
-import { useMemo, type ComponentProps, type ReactNode } from "react";
+import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import {
   ArrowUpRight,
   Ban,
@@ -14,7 +14,7 @@ import {
 import type { Id } from "../../../convex/_generated/dataModel";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -48,15 +48,15 @@ import {
 import { cn } from "@/lib/utils";
 import { InlineEmpty } from "./components/EmptyState";
 import { clickableTableRowClassName } from "./components/InfoTooltip";
+import { DataTableFilterDropdown } from "./components/ListFilterDropdown";
 import { DashboardTableCardSkeleton } from "./components/LoadingState";
+import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
+import {
+  RUN_STATUS_FILTER_OPTIONS,
+  type RunStatusFilterValue,
+} from "./run-status-filters";
 
 type BrowserEngine = "playwright" | "camoufox" | "nodriver";
-export type RunStatusFilterValue =
-  | "queued"
-  | "running"
-  | "blocked"
-  | "success"
-  | "failed";
 
 type ProviderRun = {
   runId: Id<"promptRuns">;
@@ -95,6 +95,7 @@ export function RunsPage({
   groups,
   searchValue,
   statusFilters,
+  onStatusFiltersChange,
   selectedRunGroupId,
   onOpenRun,
   onOpenRunGroup,
@@ -106,6 +107,7 @@ export function RunsPage({
   groups: RunGroupRow[];
   searchValue: string;
   statusFilters: RunStatusFilterValue[];
+  onStatusFiltersChange: (values: RunStatusFilterValue[]) => void;
   selectedRunGroupId: string | null;
   onOpenRun: (runId: Id<"promptRuns">) => void;
   onOpenRunGroup: (runGroupId: string) => void;
@@ -143,6 +145,20 @@ export function RunsPage({
           <DashboardTableCardSkeleton titleWidth="w-16" rows={6} columns={6} />
         ) : (
           <Card>
+            <CardHeader className="flex items-center justify-end border-b py-3">
+              <DataTableFilterDropdown
+                label="Filter runs by status"
+                groups={[
+                  {
+                    label: "Status",
+                    values: statusFilters,
+                    options: RUN_STATUS_FILTER_OPTIONS,
+                    onValuesChange: (values) =>
+                      onStatusFiltersChange(values as RunStatusFilterValue[]),
+                  },
+                ]}
+              />
+            </CardHeader>
             <CardContent>
               {filteredGroups.length === 0 ? (
                 <InlineEmpty text="No runs match the current filters." />
@@ -446,6 +462,7 @@ function QueuedRunActions({
   onCancelRuns: (runIds: Array<Id<"promptRuns">>) => Promise<void>;
   onDeleteRuns: (runIds: Array<Id<"promptRuns">>) => Promise<void>;
 }) {
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const queuedRuns = group.providers.filter((run) => run.status === "queued");
   if (!queuedRuns.length) {
     return null;
@@ -482,7 +499,7 @@ function QueuedRunActions({
           <DropdownMenuGroup>
             <DropdownMenuItem
               variant="destructive"
-              onClick={() => void deleteQueuedRuns()}
+              onClick={() => setDeleteOpen(true)}
             >
               <Trash2 />
               Delete queued
@@ -490,6 +507,16 @@ function QueuedRunActions({
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      <DeleteConfirmationDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title="Delete queued runs?"
+        description={`This will permanently delete ${queuedRuns.length} queued ${
+          queuedRuns.length === 1 ? "run" : "runs"
+        } for this prompt.`}
+        confirmLabel="Delete queued"
+        onConfirm={deleteQueuedRuns}
+      />
     </RowControl>
   );
 }
