@@ -12,15 +12,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { TooltipText } from "@/components/ui/tooltip-text";
 import { cn } from "@/lib/utils";
 import { statusTone, type StatusTone } from "@/lib/statusTone";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { KpiCards } from "./components/KpiCards";
 import { EmptyState, InlineEmpty } from "./components/EmptyState";
-import {
-  clickableTableRowClassName,
-  InfoTooltip,
-} from "./components/InfoTooltip";
+import { clickableTableRowClassName } from "./components/InfoTooltip";
 import {
   DashboardCardSkeleton,
   DashboardTableCardSkeleton,
@@ -162,12 +160,11 @@ export function OverviewPage({
               </CardHeader>
               <CardContent className="space-y-5">
                 <section className="space-y-3">
-                  <div className="flex items-center gap-2">
-                    <Eyebrow>Top domains</Eyebrow>
-                    <InfoTooltip label="About top domains">
-                      Percent of selected-range citations from each domain.
-                    </InfoTooltip>
-                  </div>
+                  <Eyebrow as="div">
+                    <TooltipText content="Percent of selected-range citations from each domain.">
+                      Top domains
+                    </TooltipText>
+                  </Eyebrow>
                   {sources.length === 0 ? (
                     <InlineEmpty text="No source data yet." />
                   ) : (
@@ -195,12 +192,11 @@ export function OverviewPage({
                 </section>
 
                 <section className="space-y-3">
-                  <div className="flex items-center gap-2">
-                    <Eyebrow>Prompt variance</Eyebrow>
-                    <InfoTooltip label="About prompt variance">
-                      Response drift across successful runs for each prompt.
-                    </InfoTooltip>
-                  </div>
+                  <Eyebrow as="div">
+                    <TooltipText content="Response drift across successful runs for each prompt.">
+                      Prompt variance
+                    </TooltipText>
+                  </Eyebrow>
                   {(overview?.promptComparison?.length ?? 0) === 0 ? (
                     <InlineEmpty text="No prompt comparison data yet." />
                   ) : (
