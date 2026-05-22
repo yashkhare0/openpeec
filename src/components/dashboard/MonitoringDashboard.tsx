@@ -15,7 +15,10 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { api } from "../../../convex/_generated/api";
 
 import { AppSidebar } from "@/components/layout/AppSidebar";
-import { SiteHeader } from "@/components/layout/SiteHeader";
+import {
+  SiteHeader,
+  type SiteHeaderBreadcrumb,
+} from "@/components/layout/SiteHeader";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -42,6 +45,7 @@ import {
   PromptCategorisationFields,
   type PromptCategorisationValue,
 } from "./components/PromptCategorisationFields";
+import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import { parseSourceUrls } from "@/lib/prompt-categorisation";
 import {
   ListFilterDropdown,
@@ -64,7 +68,11 @@ import { ProvidersPage } from "./ProvidersPage";
 import { ResponseDetailPage } from "./ResponseDetailPage";
 import { ResponsesPage, type ResponseStatusFilterValue } from "./ResponsesPage";
 import { RunGroupDetailPage } from "./RunGroupDetailPage";
-import { RunsPage, type RunStatusFilterValue } from "./RunsPage";
+import { RunsPage } from "./RunsPage";
+import {
+  RUN_STATUS_FILTER_OPTIONS,
+  type RunStatusFilterValue,
+} from "./run-status-filters";
 import { SourceDetailPage } from "./SourceDetailPage";
 import { SourcesPage, TrackedEntitiesSheet } from "./SourcesPage";
 
@@ -79,7 +87,6 @@ type PageKey =
 type Tone = "positive" | "negative" | "neutral";
 type TrackedKind = "brand" | "competitor" | "product" | "feature" | "other";
 type RunDetailContext = "prompts" | "runs" | "responses" | null;
-type PromptStateFilterValue = "active" | "inactive";
 type ProviderStateFilterValue = "active" | "paused" | "unavailable";
 type ProviderSessionFilterValue = "stored" | "guest";
 
@@ -93,25 +100,33 @@ const DASHBOARD_PAGES: PageKey[] = [
   "sources",
 ];
 const DEFAULT_RANGE_DAYS = 7;
-const RUN_STATUS_FILTER_OPTIONS: Array<{
-  value: RunStatusFilterValue;
-  label: string;
-}> = [
-  { value: "queued", label: "Queued" },
-  { value: "running", label: "Running" },
-  { value: "blocked", label: "Blocked" },
-  { value: "success", label: "Successful" },
-  { value: "failed", label: "Failed" },
-];
+const PAGE_DESCRIPTIONS: Record<PageKey, string> = {
+  overview:
+    "Monitor AI visibility, source quality, and recent prompt activity across tracked entities.",
+  entities: "Manage brands and competitors, then curate GEO/AEO prompts.",
+  prompts:
+    "Categorise GEO/AEO prompts by intent, sentiment lens, entity, and group.",
+  providers:
+    "Configure AI providers, availability, and local session settings for queued runs.",
+  runs: "Review queued and completed prompt runs across providers.",
+  responses:
+    "Inspect captured AI responses, source counts, and citation quality.",
+  sources: "Track citation domains, source quality, and ownership signals.",
+};
+const DETAIL_DESCRIPTIONS = {
+  entity:
+    "Review prompt coverage, runs, mentions, and citations for this entity.",
+  prompt:
+    "Review response history, categorisation, and citation behaviour for this prompt.",
+  response:
+    "Inspect a captured provider response, citations, and run diagnostics.",
+  run: "Inspect execution status, provider output, sources, and citations for this run.",
+  runGroup: "Compare provider runs for the same prompt execution.",
+  source: "Review citations and prompts associated with this source domain.",
+};
 const RESPONSE_STATUS_FILTER_OPTIONS: Array<
   ListFilterOption<ResponseStatusFilterValue>
 > = RUN_STATUS_FILTER_OPTIONS;
-const PROMPT_STATE_FILTER_OPTIONS: Array<
-  ListFilterOption<PromptStateFilterValue>
-> = [
-  { value: "active", label: "Active" },
-  { value: "inactive", label: "Inactive" },
-];
 const PROVIDER_STATE_FILTER_OPTIONS: Array<
   ListFilterOption<ProviderStateFilterValue>
 > = [
@@ -184,6 +199,7 @@ function PromptDetailHeaderActions({
   onDelete: () => void;
 }) {
   const label = promptActionLabel(prompt);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   return (
     <div className="flex items-center justify-end">
@@ -200,7 +216,7 @@ function PromptDetailHeaderActions({
           type="button"
           variant="destructive"
           size="sm"
-          onClick={onDelete}
+          onClick={() => setDeleteOpen(true)}
         >
           <Trash2 data-icon="inline-start" />
           Delete
@@ -232,13 +248,24 @@ function PromptDetailHeaderActions({
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem variant="destructive" onClick={onDelete}>
+            <DropdownMenuItem
+              variant="destructive"
+              onClick={() => setDeleteOpen(true)}
+            >
               <Trash2 />
               Delete
             </DropdownMenuItem>
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      <DeleteConfirmationDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title="Delete prompt?"
+        description={`This will permanently delete "${label}".`}
+        confirmLabel="Delete prompt"
+        onConfirm={onDelete}
+      />
     </div>
   );
 }
@@ -316,7 +343,6 @@ function titleCase(value: string): string {
 function parseDashboardUrlState(): {
   page: PageKey;
   promptSearch: string;
-  promptStateFilters: PromptStateFilterValue[];
   runStatusFilters: RunStatusFilterValue[];
   responseStatusFilters: ResponseStatusFilterValue[];
   responseProviderFilters: string[];
@@ -338,11 +364,6 @@ function parseDashboardUrlState(): {
   return {
     page,
     promptSearch: params.get("search")?.trim() || "",
-    promptStateFilters: readFilterValues(
-      params,
-      "promptState",
-      filterOptionValues(PROMPT_STATE_FILTER_OPTIONS)
-    ),
     runStatusFilters: readFilterValues(
       params,
       "status",
@@ -384,7 +405,6 @@ function parseDashboardUrlState(): {
 function writeDashboardUrlState(state: {
   page: PageKey;
   promptSearch: string;
-  promptStateFilters: PromptStateFilterValue[];
   runStatusFilters: RunStatusFilterValue[];
   responseStatusFilters: ResponseStatusFilterValue[];
   responseProviderFilters: string[];
@@ -404,9 +424,6 @@ function writeDashboardUrlState(state: {
   }
   if (state.promptSearch) {
     params.set("search", state.promptSearch);
-  }
-  if (state.page === "prompts") {
-    writeFilterValues(params, "promptState", state.promptStateFilters);
   }
   if (state.page === "runs") {
     writeFilterValues(params, "status", state.runStatusFilters);
@@ -438,7 +455,10 @@ function writeDashboardUrlState(state: {
   if (state.page === "sources" && state.selectedSourceDomain) {
     params.set("source", state.selectedSourceDomain);
   }
-  if (state.page === "entities" && state.selectedEntityId) {
+  if (
+    (state.page === "entities" || state.page === "prompts") &&
+    state.selectedEntityId
+  ) {
     params.set("entity", String(state.selectedEntityId));
   }
   if (state.runDetailContext) {
@@ -452,15 +472,27 @@ function writeDashboardUrlState(state: {
   }
 }
 
+function useLastDefinedValue<T>(value: T | undefined, scopeKey: string) {
+  const ref = useRef<{ scopeKey: string; value: T | undefined }>({
+    scopeKey,
+    value: undefined,
+  });
+
+  if (ref.current.scopeKey !== scopeKey) {
+    ref.current = { scopeKey, value };
+  } else if (value !== undefined) {
+    ref.current.value = value;
+  }
+
+  return value ?? ref.current.value;
+}
+
 export function MonitoringDashboard() {
   const initialUrlState = useMemo(() => parseDashboardUrlState(), []);
   const [page, setPage] = useState<PageKey>(initialUrlState.page);
   const [promptSearch, setPromptSearch] = useState(
     initialUrlState.promptSearch
   );
-  const [promptStateFilters, setPromptStateFilters] = useState<
-    PromptStateFilterValue[]
-  >(initialUrlState.promptStateFilters);
   const [runStatusFilters, setRunStatusFilters] = useState<
     RunStatusFilterValue[]
   >(initialUrlState.runStatusFilters);
@@ -480,6 +512,7 @@ export function MonitoringDashboard() {
     initialUrlState.sourceTypeFilters
   );
   const [promptCreateOpen, setPromptCreateOpen] = useState(false);
+  const [entityCreateOpen, setEntityCreateOpen] = useState(false);
   const [promptEditOpen, setPromptEditOpen] = useState(false);
   const [trackedEntitiesOpen, setTrackedEntitiesOpen] = useState(false);
   const [promptEditText, setPromptEditText] = useState("");
@@ -515,7 +548,6 @@ export function MonitoringDashboard() {
     initialUrlState.runDetailContext
   );
   const [newEntityName, setNewEntityName] = useState("");
-  const [newEntityKind, setNewEntityKind] = useState<TrackedKind>("brand");
   const [newEntityDomain, setNewEntityDomain] = useState("");
   const search = useDeferredValue(promptSearch.trim().toLowerCase());
 
@@ -559,7 +591,6 @@ export function MonitoringDashboard() {
     showingResponsesList ||
     isProvidersPage ||
     showingSourcesList;
-  const shouldLoadPromptAnalytics = showingPromptsList;
   const shouldLoadRunsList = isOverviewPage || showingResponsesList;
 
   const ensureProvidersSeeded = useMutation(
@@ -603,7 +634,11 @@ export function MonitoringDashboard() {
   const providers = useQuery(api.analytics.listProviders, {});
   const promptAnalytics = useQuery(
     api.analytics.listPromptResponseAnalytics,
-    shouldLoadPromptAnalytics ? {} : "skip"
+    showingPromptsList
+      ? {}
+      : showingEntityDetail && selectedEntityId
+        ? { entityId: selectedEntityId, rangeDays: DEFAULT_RANGE_DAYS }
+        : "skip"
   );
   const promptGroups = useQuery(
     api.analytics.listPromptGroups,
@@ -657,15 +692,29 @@ export function MonitoringDashboard() {
     api.analytics.getRunGroup,
     selectedRunGroupId ? { runGroupId: selectedRunGroupId } : "skip"
   );
+  const promptAnalyticsScopeKey = showingPromptsList
+    ? "prompts:list"
+    : showingEntityDetail && selectedEntityId
+      ? `entities:${String(selectedEntityId)}:prompts`
+      : "skip";
+  const stablePromptAnalytics = useLastDefinedValue(
+    promptAnalytics,
+    promptAnalyticsScopeKey
+  );
+  const stableEntityVisibility = useLastDefinedValue(
+    entityVisibility,
+    isEntitiesPage ? "entities" : "skip"
+  );
 
   const overviewLoading =
     isOverviewPage &&
     (overview === undefined || sources === undefined || runs === undefined);
-  const entitiesPageLoading = isEntitiesPage && entityVisibility === undefined;
+  const entitiesPageLoading =
+    isEntitiesPage && stableEntityVisibility === undefined;
   const promptsPageLoading =
     isPromptsPage &&
     promptView === "list" &&
-    (promptAnalytics === undefined ||
+    (stablePromptAnalytics === undefined ||
       promptGroups === undefined ||
       entities === undefined);
   const providersPageLoading = isProvidersPage && providers === undefined;
@@ -701,17 +750,7 @@ export function MonitoringDashboard() {
 
   const promptRows = useMemo(
     () =>
-      (promptAnalytics ?? []).filter((row) => {
-        const state: PromptStateFilterValue = row.active
-          ? "active"
-          : "inactive";
-        if (
-          promptStateFilters.length > 0 &&
-          !promptStateFilters.includes(state)
-        ) {
-          return false;
-        }
-
+      (stablePromptAnalytics ?? []).filter((row) => {
         if (!search) {
           return true;
         }
@@ -720,7 +759,11 @@ export function MonitoringDashboard() {
           .toLowerCase()
           .includes(search);
       }),
-    [promptAnalytics, promptStateFilters, search]
+    [stablePromptAnalytics, search]
+  );
+  const selectedEntityPrompts = useMemo(
+    () => (showingEntityDetail ? (stablePromptAnalytics ?? []) : []),
+    [showingEntityDetail, stablePromptAnalytics]
   );
 
   useEffect(() => {
@@ -728,7 +771,6 @@ export function MonitoringDashboard() {
       const next = parseDashboardUrlState();
       setPage(next.page);
       setPromptSearch(next.promptSearch);
-      setPromptStateFilters(next.promptStateFilters);
       setRunStatusFilters(next.runStatusFilters);
       setResponseStatusFilters(next.responseStatusFilters);
       setResponseProviderFilters(next.responseProviderFilters);
@@ -754,7 +796,6 @@ export function MonitoringDashboard() {
     writeDashboardUrlState({
       page,
       promptSearch,
-      promptStateFilters,
       runStatusFilters,
       responseStatusFilters,
       responseProviderFilters,
@@ -771,7 +812,6 @@ export function MonitoringDashboard() {
   }, [
     page,
     promptSearch,
-    promptStateFilters,
     runStatusFilters,
     responseStatusFilters,
     responseProviderFilters,
@@ -836,12 +876,13 @@ export function MonitoringDashboard() {
     }
 
     if (activeQueueCount > 0) {
-      queueToastIdRef.current = toast.loading(
-        formatQueueToastMessage(queueStatus),
-        queueToastIdRef.current != null
+      queueToastIdRef.current = toast("Runs are processing in the background", {
+        description: formatQueueToastMessage(queueStatus),
+        duration: Number.POSITIVE_INFINITY,
+        ...(queueToastIdRef.current != null
           ? { id: queueToastIdRef.current }
-          : undefined
-      );
+          : {}),
+      });
     } else if (queueToastIdRef.current != null) {
       toast.dismiss(queueToastIdRef.current);
       queueToastIdRef.current = null;
@@ -1000,21 +1041,21 @@ export function MonitoringDashboard() {
   const selectedEntity = useMemo(
     () =>
       selectedEntityId
-        ? (entityVisibility?.entities ?? []).find(
+        ? (stableEntityVisibility?.entities ?? []).find(
             (entity) => entity._id === selectedEntityId
           )
         : undefined,
-    [selectedEntityId, entityVisibility?.entities]
+    [selectedEntityId, stableEntityVisibility?.entities]
   );
 
   const selectedEntityMentions = useMemo(
     () =>
       selectedEntityId
-        ? (entityVisibility?.recentMentions ?? []).filter(
+        ? (stableEntityVisibility?.recentMentions ?? []).filter(
             (mention) => mention.entityId === selectedEntityId
           )
         : [],
-    [selectedEntityId, entityVisibility?.recentMentions]
+    [selectedEntityId, stableEntityVisibility?.recentMentions]
   );
 
   const recentRuns = useMemo(
@@ -1152,7 +1193,7 @@ export function MonitoringDashboard() {
     setSelectedRunId(null);
     setSelectedRunGroupId(null);
     setSelectedSourceDomain(null);
-    setSelectedEntityId(null);
+    setSelectedEntityId(entity._id ?? null);
     setRunDetailContext(null);
     setSourcePromptFilter(null);
   };
@@ -1288,11 +1329,13 @@ export function MonitoringDashboard() {
     }
   };
 
-  const breadcrumbs = (() => {
+  const breadcrumbs: SiteHeaderBreadcrumb[] = (() => {
     if (page === "prompts") {
-      const items: Array<{ label: string; onClick?: () => void }> = [
+      const items: SiteHeaderBreadcrumb[] = [
         {
           label: "Prompts",
+          description:
+            promptView === "list" ? PAGE_DESCRIPTIONS.prompts : undefined,
           onClick: promptView !== "list" ? () => openPrompt(null) : undefined,
         },
       ];
@@ -1303,6 +1346,7 @@ export function MonitoringDashboard() {
             runDetail?.prompt?.excerpt ??
             runDetail?.run.promptExcerpt ??
             "Response",
+          description: DETAIL_DESCRIPTIONS.response,
         });
         return items;
       }
@@ -1310,6 +1354,7 @@ export function MonitoringDashboard() {
       if (promptView !== "list" && promptAnalysis?.prompt.excerpt) {
         items.push({
           label: promptAnalysis.prompt.excerpt,
+          description: DETAIL_DESCRIPTIONS.prompt,
         });
       }
 
@@ -1324,6 +1369,7 @@ export function MonitoringDashboard() {
             runGroupDetail?.prompt?.excerpt ??
             runGroupDetail?.group.promptExcerpt ??
             "Run group",
+          description: DETAIL_DESCRIPTIONS.runGroup,
         },
       ];
     }
@@ -1331,7 +1377,10 @@ export function MonitoringDashboard() {
     if (showingRunDetailForRuns) {
       return [
         { label: "Runs", onClick: () => openRunGroup(null) },
-        { label: runDetail?.run.promptExcerpt ?? "Run" },
+        {
+          label: runDetail?.run.promptExcerpt ?? "Run",
+          description: DETAIL_DESCRIPTIONS.run,
+        },
       ];
     }
 
@@ -1341,7 +1390,10 @@ export function MonitoringDashboard() {
           label: "Responses",
           onClick: () => openGlobalRunDetail("responses", null),
         },
-        { label: runDetail?.run.promptExcerpt ?? "Response" },
+        {
+          label: runDetail?.run.promptExcerpt ?? "Response",
+          description: DETAIL_DESCRIPTIONS.response,
+        },
       ];
     }
 
@@ -1351,7 +1403,10 @@ export function MonitoringDashboard() {
           label: "Sources",
           onClick: () => openSource(null),
         },
-        { label: selectedSource?.domain ?? selectedSourceDomain ?? "Source" },
+        {
+          label: selectedSource?.domain ?? selectedSourceDomain ?? "Source",
+          description: DETAIL_DESCRIPTIONS.source,
+        },
       ];
     }
 
@@ -1361,11 +1416,19 @@ export function MonitoringDashboard() {
           label: "Entities",
           onClick: () => openEntity(null),
         },
-        { label: selectedEntity?.name ?? "Entity" },
+        {
+          label: selectedEntity?.name ?? "Entity",
+          description: DETAIL_DESCRIPTIONS.entity,
+        },
       ];
     }
 
-    return [{ label: page.charAt(0).toUpperCase() + page.slice(1) }];
+    return [
+      {
+        label: page.charAt(0).toUpperCase() + page.slice(1),
+        description: PAGE_DESCRIPTIONS[page],
+      },
+    ];
   })();
 
   const headerSearchPlaceholder = showingRunsList
@@ -1392,33 +1455,35 @@ export function MonitoringDashboard() {
             : "Search prompts";
 
   const headerAction = (() => {
+    if (showingEntitiesList) {
+      return (
+        <Button
+          type="button"
+          aria-label="New entity"
+          className="px-2 sm:px-2.5"
+          onClick={() => setEntityCreateOpen(true)}
+        >
+          <Plus data-icon="inline-start" />
+          <span aria-hidden="true" className="hidden sm:inline">
+            New entity
+          </span>
+        </Button>
+      );
+    }
+
     if (showingPromptsList) {
       return (
-        <div className="flex items-center gap-2">
-          <ListFilterDropdown
-            label="Filter prompts"
-            groups={[
-              {
-                label: "State",
-                values: promptStateFilters,
-                options: PROMPT_STATE_FILTER_OPTIONS,
-                onValuesChange: (values) =>
-                  setPromptStateFilters(values as PromptStateFilterValue[]),
-              },
-            ]}
-          />
-          <Button
-            type="button"
-            aria-label="New prompt"
-            className="px-2 sm:px-2.5"
-            onClick={() => setPromptCreateOpen(true)}
-          >
-            <Plus data-icon="inline-start" />
-            <span aria-hidden="true" className="hidden sm:inline">
-              New prompt
-            </span>
-          </Button>
-        </div>
+        <Button
+          type="button"
+          aria-label="New prompt"
+          className="px-2 sm:px-2.5"
+          onClick={() => setPromptCreateOpen(true)}
+        >
+          <Plus data-icon="inline-start" />
+          <span aria-hidden="true" className="hidden sm:inline">
+            New prompt
+          </span>
+        </Button>
       );
     }
 
@@ -1452,23 +1517,6 @@ export function MonitoringDashboard() {
           Open prompt
           <ArrowUpRight data-icon="inline-end" />
         </Button>
-      );
-    }
-
-    if (showingRunsList) {
-      return (
-        <ListFilterDropdown
-          label="Filter runs by status"
-          groups={[
-            {
-              label: "Status",
-              values: runStatusFilters,
-              options: RUN_STATUS_FILTER_OPTIONS,
-              onValuesChange: (values) =>
-                setRunStatusFilters(values as RunStatusFilterValue[]),
-            },
-          ]}
-        />
       );
     }
 
@@ -1622,8 +1670,6 @@ export function MonitoringDashboard() {
               entities={entities ?? []}
               newEntityName={newEntityName}
               onNewEntityName={setNewEntityName}
-              newEntityKind={newEntityKind}
-              onNewEntityKind={setNewEntityKind}
               newEntityDomain={newEntityDomain}
               onNewEntityDomain={setNewEntityDomain}
               onCreateEntity={async (args) => {
@@ -1670,14 +1716,21 @@ export function MonitoringDashboard() {
                   loading={entitiesPageLoading}
                   entity={selectedEntity}
                   mentions={selectedEntityMentions}
+                  prompts={selectedEntityPrompts}
+                  promptsLoading={stablePromptAnalytics === undefined}
+                  selectedPromptId={selectedPromptId}
                   onOpenRun={(runId) => openGlobalRunDetail("responses", runId)}
+                  onOpenPrompt={openPrompt}
                   onOpenPrompts={openPromptsForEntity}
+                  onUpdateEntity={updateTrackedEntity}
                 />
               ) : (
                 <EntitiesPage
                   loading={entitiesPageLoading}
-                  data={entityVisibility}
+                  data={stableEntityVisibility}
                   searchValue={promptSearch}
+                  createOpen={entityCreateOpen}
+                  onCreateOpenChange={setEntityCreateOpen}
                   onCreateEntity={handleCreateTrackedEntityWithPromptGeneration}
                   onUpdateEntity={updateTrackedEntity}
                   onDeleteEntity={deleteTrackedEntity}
@@ -1699,6 +1752,7 @@ export function MonitoringDashboard() {
                     promptGroups={promptGroups ?? []}
                     entities={entities ?? []}
                     providers={providers ?? []}
+                    contextEntityId={selectedEntityId}
                     selectedPromptId={selectedPromptId}
                     onSelectPrompt={openPrompt}
                     createOpen={promptCreateOpen}
@@ -1759,6 +1813,7 @@ export function MonitoringDashboard() {
                   groups={runGroups ?? []}
                   searchValue={promptSearch}
                   statusFilters={runStatusFilters}
+                  onStatusFiltersChange={setRunStatusFilters}
                   selectedRunGroupId={selectedRunGroupId}
                   onOpenRun={(runId) => openGlobalRunDetail("runs", runId)}
                   onOpenRunGroup={openRunGroup}
@@ -1895,12 +1950,12 @@ function formatQueueToastMessage(queueStatus: {
   runningCount: number;
 }) {
   if (queueStatus.runningCount > 0 && queueStatus.queuedCount > 0) {
-    return `${formatRunCount(queueStatus.runningCount)} in progress, ${formatRunCount(queueStatus.queuedCount)} queued...`;
+    return `${formatRunCount(queueStatus.runningCount)} running, ${formatRunCount(queueStatus.queuedCount)} queued. You can keep using OpenPeec.`;
   }
   if (queueStatus.runningCount > 0) {
-    return `${formatRunCount(queueStatus.runningCount)} in progress...`;
+    return `${formatRunCount(queueStatus.runningCount)} running. You can keep using OpenPeec.`;
   }
-  return `${formatRunCount(queueStatus.queuedCount)} queued...`;
+  return `${formatRunCount(queueStatus.queuedCount)} queued. You can keep using OpenPeec.`;
 }
 
 function formatRunCount(count: number) {

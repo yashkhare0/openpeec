@@ -133,13 +133,17 @@ vi.mock("@/components/layout/SiteHeader", () => ({
             Set Search
           </button>
         ) : null}
+        {props.action}
       </div>
     );
   },
 }));
 
 vi.mock("./PromptsPage", () => ({
-  PromptsPage: (props: { rows: Array<{ excerpt: string }> }) => {
+  PromptsPage: (props: {
+    rows: Array<{ excerpt: string }>;
+    contextEntityId?: string | null;
+  }) => {
     promptsPageMock(props);
     return (
       <div>
@@ -151,12 +155,23 @@ vi.mock("./PromptsPage", () => ({
 }));
 
 vi.mock("./EntitiesPage", () => ({
-  EntitiesPage: (props: { data?: { entities: Array<{ name: string }> } }) => {
+  EntitiesPage: (props: {
+    data?: { entities: Array<{ _id: string; name: string }> };
+    createOpen?: boolean;
+    onOpenPromptsForEntity?: (entity: { _id: string; name: string }) => void;
+  }) => {
+    const firstEntity = props.data?.entities[0];
     entitiesPageMock(props);
     return (
       <div>
         Entities Surface
         <div>{props.data?.entities.map((row) => row.name).join(",")}</div>
+        {firstEntity ? (
+          <button onClick={() => props.onOpenPromptsForEntity?.(firstEntity)}>
+            Open entity prompts
+          </button>
+        ) : null}
+        {props.createOpen ? <div>Entity create open</div> : null}
       </div>
     );
   },
@@ -175,7 +190,11 @@ vi.mock("./ResponseDetailPage", () => ({
 }));
 
 vi.mock("./RunsPage", () => ({
-  RunsPage: (props: { searchValue: string; statusFilters: string[] }) => {
+  RunsPage: (props: {
+    searchValue: string;
+    statusFilters: string[];
+    onStatusFiltersChange: (values: string[]) => void;
+  }) => {
     runsPageMock(props);
     return <div>Runs Surface</div>;
   },
@@ -439,13 +458,18 @@ describe("MonitoringDashboard", () => {
   it("strips removed global filter params from URL state", async () => {
     const { MonitoringDashboard } = await import("./MonitoringDashboard");
 
-    window.history.replaceState({}, "", "/?page=runs&provider=openai&range=30");
+    window.history.replaceState(
+      {},
+      "",
+      "/?page=runs&provider=openai&range=30&promptState=inactive"
+    );
     render(<MonitoringDashboard />);
 
     await waitFor(() => {
       expect(window.location.search).not.toContain("provider=");
     });
     expect(window.location.search).not.toContain("range=");
+    expect(window.location.search).not.toContain("promptState=");
 
     expect(
       useQueryMock.mock.calls.some(
@@ -475,6 +499,7 @@ describe("MonitoringDashboard", () => {
   });
 
   it("routes entities through the dedicated entity surface", async () => {
+    const user = userEvent.setup();
     const { MonitoringDashboard } = await import("./MonitoringDashboard");
     window.history.replaceState({}, "", "/?page=entities&search=openpeec");
 
@@ -497,6 +522,13 @@ describe("MonitoringDashboard", () => {
         searchLabel: "Search entities",
       })
     );
+    await user.click(screen.getByRole("button", { name: /new entity/i }));
+    expect(await screen.findByText("Entity create open")).toBeTruthy();
+    expect(entitiesPageMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        createOpen: true,
+      })
+    );
     expect(
       useQueryMock.mock.calls.some(
         ([name, args]) =>
@@ -506,7 +538,32 @@ describe("MonitoringDashboard", () => {
     ).toBe(true);
   });
 
-  it("routes runs search and status filters through the header", async () => {
+  it("routes entity prompt context into the prompts surface", async () => {
+    const user = userEvent.setup();
+    const { MonitoringDashboard } = await import("./MonitoringDashboard");
+    window.history.replaceState({}, "", "/?page=entities");
+
+    render(<MonitoringDashboard />);
+
+    await user.click(
+      await screen.findByRole("button", { name: /open entity prompts/i })
+    );
+
+    await waitFor(() => {
+      expect(promptsPageMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          contextEntityId: "entity_1",
+        })
+      );
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("page")).toBe("prompts");
+    expect(params.get("search")).toBe("OpenPeec");
+    expect(params.get("entity")).toBe("entity_1");
+  });
+
+  it("routes runs search through the header and status filters through the runs surface", async () => {
     const { MonitoringDashboard } = await import("./MonitoringDashboard");
     window.history.replaceState(
       {},
@@ -522,13 +579,14 @@ describe("MonitoringDashboard", () => {
         searchValue: "blocked",
         searchPlaceholder: "Search runs...",
         searchLabel: "Search runs",
-        action: expect.anything(),
+        action: undefined,
       })
     );
     expect(runsPageMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         searchValue: "blocked",
         statusFilters: ["blocked"],
+        onStatusFiltersChange: expect.any(Function),
       })
     );
 
