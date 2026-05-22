@@ -19,6 +19,7 @@ temp
 coverage/
 *.tsbuildinfo
 playwright-report/
+.playwright-mcp/
 test-results/
 runner/artifacts/
 runner/camoufox.storage-state.json
