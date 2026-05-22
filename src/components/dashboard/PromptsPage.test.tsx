@@ -243,6 +243,104 @@ describe("PromptsPage", () => {
     expect(screen.queryByText("Success")).toBeNull();
   });
 
+  it("filters prompts from the shared checkbox filter panel", async () => {
+    const user = userEvent.setup();
+
+    renderWithTooltipProvider(<PromptsPage {...defaultProps()} />);
+
+    await user.click(screen.getByRole("button", { name: /filter prompts/i }));
+    expect(screen.getByRole("button", { name: /intent.*all/i })).toBeTruthy();
+
+    await user.click(screen.getByRole("checkbox", { name: /alternative/i }));
+
+    expect(
+      screen.getByText("No prompts match the current filters.")
+    ).toBeTruthy();
+  });
+
+  it("groups prompt rows by entity and prompt group", () => {
+    renderWithTooltipProvider(
+      <PromptsPage
+        {...defaultProps()}
+        rows={[
+          promptRow,
+          {
+            ...promptRow,
+            id: "prompt_2" as Id<"prompts">,
+            excerpt: "OpenPeec alternatives",
+            promptGroupId: "group_2" as Id<"promptGroups">,
+            promptGroupName: "Alternative research",
+            intentCategory: "alternative",
+          },
+        ]}
+        promptGroups={[
+          ...promptGroupRows,
+          {
+            _id: "group_2" as Id<"promptGroups">,
+            name: "Alternative research",
+            entityId: "entity_1" as Id<"trackedEntities">,
+            active: true,
+            intentCategory: "alternative",
+            sentimentLens: "neutral",
+            promptCount: 1,
+            activePromptCount: 1,
+          },
+        ]}
+      />
+    );
+
+    expect(
+      screen.getByRole("button", { name: /openpeec.*2 prompts.*2 groups/i })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("row", { name: /category discovery.*1 prompt/i })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("row", { name: /alternative research.*1 prompt/i })
+    ).toBeTruthy();
+  });
+
+  it("selects and deletes all prompts for an entity group", async () => {
+    const user = userEvent.setup();
+    const onDeletePrompt = vi.fn().mockResolvedValue("prompt_1");
+
+    renderWithTooltipProvider(
+      <PromptsPage
+        {...defaultProps()}
+        rows={[
+          promptRow,
+          {
+            ...promptRow,
+            id: "prompt_2" as Id<"prompts">,
+            excerpt: "OpenPeec alternatives",
+            promptGroupId: "group_2" as Id<"promptGroups">,
+            promptGroupName: "Alternative research",
+            intentCategory: "alternative",
+          },
+        ]}
+        onDeletePrompt={onDeletePrompt}
+      />
+    );
+
+    await user.click(
+      screen.getByRole("checkbox", {
+        name: /select all prompts for openpeec/i,
+      })
+    );
+    expect(screen.getByText("2 selected")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /delete selected/i }));
+    await user.click(
+      screen.getByRole("button", { name: /^delete selected$/i })
+    );
+
+    await waitFor(() => {
+      expect(onDeletePrompt).toHaveBeenCalledWith({ id: "prompt_1" });
+      expect(onDeletePrompt).toHaveBeenCalledWith({ id: "prompt_2" });
+    });
+    expect(toast.success).toHaveBeenCalledWith("Deleted 2 prompts.");
+  });
+
   it("creates a prompt with only text", async () => {
     const user = userEvent.setup();
     const onCreatePrompt = vi.fn().mockResolvedValue("prompt_2");
@@ -272,6 +370,47 @@ describe("PromptsPage", () => {
           sentimentLens: "neutral",
           generatedBy: "manual",
           active: true,
+        })
+      );
+    });
+  });
+
+  it("uses entity context and its groups when creating prompts", async () => {
+    const user = userEvent.setup();
+    const onCreatePrompt = vi.fn().mockResolvedValue("prompt_2");
+
+    renderWithTooltipProvider(
+      <PromptsPage
+        {...defaultProps()}
+        rows={[]}
+        createOpen
+        contextEntityId={"entity_1" as Id<"trackedEntities">}
+        onCreatePrompt={onCreatePrompt}
+      />
+    );
+
+    expect(
+      screen.getByRole("combobox", { name: /^entity$/i }).textContent
+    ).toContain("OpenPeec");
+
+    await user.click(screen.getByRole("combobox", { name: /prompt group/i }));
+    await user.click(
+      await screen.findByRole("option", { name: /category discovery/i })
+    );
+    await user.type(
+      screen.getByPlaceholderText(
+        /ask about your brand, product, or category/i
+      ),
+      "How does OpenPeec compare with alternatives?"
+    );
+    await user.click(screen.getByRole("button", { name: /^create prompt$/i }));
+
+    await waitFor(() => {
+      expect(onCreatePrompt).toHaveBeenCalledWith(
+        expect.objectContaining({
+          promptText: "How does OpenPeec compare with alternatives?",
+          entityId: "entity_1",
+          promptGroupId: "group_1",
         })
       );
     });

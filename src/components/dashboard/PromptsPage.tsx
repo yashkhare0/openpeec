@@ -1,4 +1,10 @@
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import type { Id } from "../../../convex/_generated/dataModel";
 import {
   FolderOpen,
@@ -6,13 +12,20 @@ import {
   Play,
   RefreshCw,
   SlidersHorizontal,
+  Trash2,
 } from "lucide-react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { toast } from "sonner";
 
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -68,11 +81,10 @@ import {
   type PromptSentimentLens,
 } from "@/lib/prompt-categorisation";
 import { InlineEmpty } from "./components/EmptyState";
-import {
-  clickableTableRowClassName,
-  InfoTooltip,
-} from "./components/InfoTooltip";
+import { clickableTableRowClassName } from "./components/InfoTooltip";
+import { DataTableFilterDropdown } from "./components/ListFilterDropdown";
 import { DashboardTableCardSkeleton } from "./components/LoadingState";
+import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 
 type PromptRow = {
   id: Id<"prompts">;
@@ -112,6 +124,22 @@ type ProviderOption = {
   active: boolean;
 };
 
+type PromptSubcategoryGroup = {
+  value: string;
+  label: string;
+  rows: PromptRow[];
+};
+
+type PromptEntityGroup = {
+  value: string;
+  label: string;
+  promptCount: number;
+  groups: PromptSubcategoryGroup[];
+};
+
+const UNASSIGNED_ENTITY_VALUE = "__unassigned_entity__";
+const UNGROUPED_PROMPT_VALUE = "__ungrouped_prompts__";
+
 const ALL_VALUE = "__all__";
 const NONE_VALUE = "__none__";
 const defaultBrowserEngine: BrowserEngine = "camoufox";
@@ -121,8 +149,11 @@ const browserEngineOptions: Array<{ value: BrowserEngine; label: string }> = [
   { value: "playwright", label: "Playwright" },
 ];
 
-function defaultPromptCategorisation(): PromptCategorisationValue {
+function defaultPromptCategorisation(
+  entityId?: Id<"trackedEntities"> | null
+): PromptCategorisationValue {
   return {
+    entityId: entityId ?? undefined,
     intentCategory: "uncategorized",
     sentimentLens: "neutral",
     audience: "",
@@ -188,30 +219,48 @@ function titleForLens(value: PromptSentimentLens) {
   return promptOptionLabel(promptSentimentLensOptions, value);
 }
 
-function SelectFilter({
-  label,
-  value,
-  onValueChange,
-  children,
-}: {
-  label: string;
-  value: string;
-  onValueChange: (value: string) => void;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex min-w-[150px] flex-col gap-1.5">
-      <Label className="text-muted-foreground text-xs">{label}</Label>
-      <Select value={value} onValueChange={onValueChange}>
-        <SelectTrigger size="sm" className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectGroup>{children}</SelectGroup>
-        </SelectContent>
-      </Select>
-    </div>
-  );
+function pluralize(count: number, singular: string, plural = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function groupPromptsByEntity(rows: PromptRow[]): PromptEntityGroup[] {
+  const entityMap = new Map<
+    string,
+    {
+      value: string;
+      label: string;
+      promptCount: number;
+      groupMap: Map<string, PromptSubcategoryGroup>;
+    }
+  >();
+
+  for (const row of rows) {
+    const entityValue = String(row.entityId ?? UNASSIGNED_ENTITY_VALUE);
+    const entity = entityMap.get(entityValue) ?? {
+      value: entityValue,
+      label: row.entityName ?? "Unassigned entity",
+      promptCount: 0,
+      groupMap: new Map<string, PromptSubcategoryGroup>(),
+    };
+    const groupValue = String(row.promptGroupId ?? UNGROUPED_PROMPT_VALUE);
+    const group = entity.groupMap.get(groupValue) ?? {
+      value: groupValue,
+      label: row.promptGroupName ?? "Ungrouped prompts",
+      rows: [],
+    };
+
+    group.rows.push(row);
+    entity.groupMap.set(groupValue, group);
+    entity.promptCount += 1;
+    entityMap.set(entityValue, entity);
+  }
+
+  return Array.from(entityMap.values()).map((entity) => ({
+    value: entity.value,
+    label: entity.label,
+    promptCount: entity.promptCount,
+    groups: Array.from(entity.groupMap.values()),
+  }));
 }
 
 function PromptStateBadge({ row }: { row: PromptRow }) {
@@ -240,6 +289,7 @@ function PromptActions({
   onDelete: (row: PromptRow) => Promise<void>;
 }) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [selectedProviderSlugs, setSelectedProviderSlugs] = useState<string[]>(
     []
   );
@@ -321,13 +371,21 @@ function PromptActions({
           <DropdownMenuGroup>
             <DropdownMenuItem
               variant="destructive"
-              onClick={() => void onDelete(row)}
+              onClick={() => setDeleteOpen(true)}
             >
               Delete
             </DropdownMenuItem>
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+      <DeleteConfirmationDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title="Delete prompt?"
+        description={`This will permanently delete "${row.excerpt}".`}
+        confirmLabel="Delete prompt"
+        onConfirm={() => onDelete(row)}
+      />
 
       <Dialog open={advancedOpen} onOpenChange={setAdvancedOpen}>
         <DialogContent onClick={(event) => event.stopPropagation()}>
@@ -448,35 +506,15 @@ function handleRowKeyDown(
 
 function MetricHead({
   label,
-  tooltip,
   className,
 }: {
   label: string;
-  tooltip: string;
   className: string;
 }) {
-  return (
-    <TableHead className={className}>
-      <div className="flex items-center justify-end gap-1">
-        {label}
-        <InfoTooltip label={`${label} metric`}>{tooltip}</InfoTooltip>
-      </div>
-    </TableHead>
-  );
+  return <TableHead className={className}>{label}</TableHead>;
 }
 
-function PromptTable({
-  rows,
-  providerOptions,
-  selectedPromptId,
-  selectedPromptIds,
-  onSelectedPromptIds,
-  onSelectPrompt,
-  onRun,
-  onRunAdvanced,
-  onDelete,
-}: {
-  rows: PromptRow[];
+type PromptTableProps = {
   providerOptions: ProviderOption[];
   selectedPromptId: Id<"prompts"> | null;
   selectedPromptIds: Id<"prompts">[];
@@ -490,13 +528,30 @@ function PromptTable({
     browserEngines: BrowserEngine[]
   ) => Promise<boolean>;
   onDelete: (row: PromptRow) => Promise<void>;
+};
+
+const PROMPT_TABLE_COLUMN_COUNT = 9;
+
+function PromptGroupedTable({
+  groups,
+  providerOptions,
+  selectedPromptId,
+  selectedPromptIds,
+  onSelectedPromptIds,
+  onSelectPrompt,
+  onRun,
+  onRunAdvanced,
+  onDelete,
+}: PromptTableProps & {
+  groups: PromptSubcategoryGroup[];
 }) {
+  const rows = groups.flatMap((group) => group.rows);
   const allVisibleSelected =
     rows.length > 0 && rows.every((row) => selectedPromptIds.includes(row.id));
 
   return (
-    <div className="overflow-x-auto">
-      <Table className="min-w-[960px] table-fixed">
+    <div className="border-t">
+      <Table className="min-w-[820px] table-fixed">
         <TableHeader>
           <TableRow>
             <TableHead className="w-10">
@@ -520,102 +575,180 @@ function PromptTable({
               />
             </TableHead>
             <TableHead>Prompt</TableHead>
-            <TableHead className="w-[180px]">Group</TableHead>
             <TableHead className="w-[150px]">Intent</TableHead>
             <TableHead className="w-[120px]">Lens</TableHead>
-            <MetricHead
-              label="Runs"
-              tooltip="Total run groups."
-              className="w-[88px] text-right"
-            />
-            <MetricHead
-              label="Sources"
-              tooltip="Unique citation sources."
-              className="w-[96px] text-right"
-            />
-            <MetricHead
-              label="Entities"
-              tooltip="Tracked entities found."
-              className="w-[96px] text-right"
-            />
+            <MetricHead label="Runs" className="w-[88px] text-right" />
+            <MetricHead label="Sources" className="w-[96px] text-right" />
+            <MetricHead label="Entities" className="w-[96px] text-right" />
             <TableHead className="w-[110px]">State</TableHead>
             <TableHead className="w-10" />
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map((row) => (
-            <TableRow
-              key={String(row.id)}
-              tabIndex={0}
-              aria-label={`Open prompt details for ${row.excerpt}`}
-              aria-selected={selectedPromptId === row.id}
-              className={cn(
-                clickableTableRowClassName,
-                selectedPromptId === row.id && "bg-muted/30"
-              )}
-              onClick={() => onSelectPrompt(row.id)}
-              onKeyDown={(event) =>
-                handleRowKeyDown(event, row.id, onSelectPrompt)
-              }
-            >
-              <TableCell onClick={(event) => event.stopPropagation()}>
-                <Checkbox
-                  aria-label={`Select ${row.excerpt}`}
-                  checked={selectedPromptIds.includes(row.id)}
-                  onCheckedChange={(checked) =>
-                    onSelectedPromptIds(
-                      toggleSelection(
-                        selectedPromptIds,
-                        row.id,
-                        checked === true
-                      )
-                    )
+          {groups.map((group) => (
+            <Fragment key={group.value}>
+              <TableRow className="bg-muted/30 hover:bg-muted/30">
+                <TableCell
+                  colSpan={PROMPT_TABLE_COLUMN_COUNT}
+                  className="h-8 py-1"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="truncate font-medium">{group.label}</span>
+                    <Badge variant="secondary">
+                      {pluralize(group.rows.length, "prompt")}
+                    </Badge>
+                  </div>
+                </TableCell>
+              </TableRow>
+              {group.rows.map((row) => (
+                <TableRow
+                  key={String(row.id)}
+                  tabIndex={0}
+                  aria-label={`Open prompt details for ${row.excerpt}`}
+                  aria-selected={selectedPromptId === row.id}
+                  className={cn(
+                    clickableTableRowClassName,
+                    selectedPromptId === row.id && "bg-muted/30"
+                  )}
+                  onClick={() => onSelectPrompt(row.id)}
+                  onKeyDown={(event) =>
+                    handleRowKeyDown(event, row.id, onSelectPrompt)
                   }
-                />
-              </TableCell>
-              <TableCell className="whitespace-normal">
-                <div className="line-clamp-2 font-medium break-words">
-                  {row.excerpt}
-                </div>
-                <div className="text-muted-foreground mt-1 flex flex-wrap gap-1 text-xs">
-                  {row.entityName ? <span>{row.entityName}</span> : null}
-                  {row.audience ? <span>{row.audience}</span> : null}
-                  {row.topic ? <span>{row.topic}</span> : null}
-                </div>
-              </TableCell>
-              <TableCell>
-                <span className="line-clamp-1">
-                  {row.promptGroupName ?? "Ungrouped"}
-                </span>
-              </TableCell>
-              <TableCell>{titleForIntent(row.intentCategory)}</TableCell>
-              <TableCell>{titleForLens(row.sentimentLens)}</TableCell>
-              <TableCell className="text-right tabular-nums">
-                {row.runCount}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                {row.sourceDiversity}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                {row.topEntities.length}
-              </TableCell>
-              <TableCell>
-                <PromptStateBadge row={row} />
-              </TableCell>
-              <TableCell className="text-right">
-                <PromptActions
-                  row={row}
-                  providerOptions={providerOptions}
-                  onRun={onRun}
-                  onRunAdvanced={onRunAdvanced}
-                  onDelete={onDelete}
-                />
-              </TableCell>
-            </TableRow>
+                >
+                  <TableCell onClick={(event) => event.stopPropagation()}>
+                    <Checkbox
+                      aria-label={`Select ${row.excerpt}`}
+                      checked={selectedPromptIds.includes(row.id)}
+                      onCheckedChange={(checked) =>
+                        onSelectedPromptIds(
+                          toggleSelection(
+                            selectedPromptIds,
+                            row.id,
+                            checked === true
+                          )
+                        )
+                      }
+                    />
+                  </TableCell>
+                  <TableCell className="whitespace-normal">
+                    <div className="line-clamp-2 font-medium break-words">
+                      {row.excerpt}
+                    </div>
+                    <div className="text-muted-foreground mt-1 flex flex-wrap gap-1 text-xs">
+                      {row.audience ? <span>{row.audience}</span> : null}
+                      {row.topic ? <span>{row.topic}</span> : null}
+                    </div>
+                  </TableCell>
+                  <TableCell>{titleForIntent(row.intentCategory)}</TableCell>
+                  <TableCell>{titleForLens(row.sentimentLens)}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.runCount}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.sourceDiversity}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.topEntities.length}
+                  </TableCell>
+                  <TableCell>
+                    <PromptStateBadge row={row} />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <PromptActions
+                      row={row}
+                      providerOptions={providerOptions}
+                      onRun={onRun}
+                      onRunAdvanced={onRunAdvanced}
+                      onDelete={onDelete}
+                    />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </Fragment>
           ))}
         </TableBody>
       </Table>
     </div>
+  );
+}
+
+type PromptEntityAccordionProps = PromptTableProps & {
+  groups: PromptEntityGroup[];
+};
+
+function PromptEntityAccordion({
+  groups,
+  ...tableProps
+}: PromptEntityAccordionProps) {
+  const entityValues = groups.map((group) => group.value);
+  const accordionKey = entityValues.join("|");
+
+  return (
+    <Accordion
+      key={accordionKey}
+      type="multiple"
+      defaultValue={entityValues}
+      className="rounded-lg border"
+    >
+      {groups.map((entityGroup) => {
+        const entityPromptIds = entityGroup.groups
+          .flatMap((group) => group.rows)
+          .map((row) => row.id);
+        const selectedEntityPromptCount = entityPromptIds.filter((promptId) =>
+          tableProps.selectedPromptIds.includes(promptId)
+        ).length;
+
+        return (
+          <AccordionItem
+            key={entityGroup.value}
+            value={entityGroup.value}
+            className="px-3"
+          >
+            <div className="flex items-center gap-2">
+              <Checkbox
+                aria-label={`Select all prompts for ${entityGroup.label}`}
+                checked={
+                  entityPromptIds.length > 0 &&
+                  selectedEntityPromptCount === entityPromptIds.length
+                    ? true
+                    : selectedEntityPromptCount > 0
+                      ? "indeterminate"
+                      : false
+                }
+                onCheckedChange={(checked) =>
+                  tableProps.onSelectedPromptIds(
+                    checked === true
+                      ? [
+                          ...new Set([
+                            ...tableProps.selectedPromptIds,
+                            ...entityPromptIds,
+                          ]),
+                        ]
+                      : tableProps.selectedPromptIds.filter(
+                          (promptId) => !entityPromptIds.includes(promptId)
+                        )
+                  )
+                }
+              />
+              <AccordionTrigger className="min-w-0 flex-1 py-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="truncate">{entityGroup.label}</span>
+                  <Badge variant="secondary">
+                    {pluralize(entityGroup.promptCount, "prompt")}
+                  </Badge>
+                  <Badge variant="outline">
+                    {pluralize(entityGroup.groups.length, "group")}
+                  </Badge>
+                </div>
+              </AccordionTrigger>
+            </div>
+            <AccordionContent className="pb-0">
+              <PromptGroupedTable groups={entityGroup.groups} {...tableProps} />
+            </AccordionContent>
+          </AccordionItem>
+        );
+      })}
+    </Accordion>
   );
 }
 
@@ -695,6 +828,7 @@ export function PromptsPage({
   promptGroups,
   entities,
   providers,
+  contextEntityId,
   selectedPromptId,
   onSelectPrompt,
   createOpen,
@@ -711,6 +845,7 @@ export function PromptsPage({
   promptGroups: PromptGroupRow[];
   entities: PromptEntityOption[];
   providers: ProviderOption[];
+  contextEntityId?: Id<"trackedEntities"> | null;
   selectedPromptId: Id<"prompts"> | null;
   onSelectPrompt: (value: Id<"prompts"> | null) => void;
   createOpen?: boolean;
@@ -743,11 +878,13 @@ export function PromptsPage({
 }) {
   const [internalCreateOpen, setInternalCreateOpen] = useState(false);
   const [newPromptText, setNewPromptText] = useState("");
-  const [newPromptForm, setNewPromptForm] = useState(
-    defaultPromptCategorisation
+  const [newPromptForm, setNewPromptForm] = useState(() =>
+    defaultPromptCategorisation(contextEntityId)
   );
   const [viewMode, setViewMode] = useState<"prompts" | "groups">("prompts");
-  const [entityFilter, setEntityFilter] = useState(ALL_VALUE);
+  const [entityFilter, setEntityFilter] = useState(
+    contextEntityId ?? ALL_VALUE
+  );
   const [groupFilter, setGroupFilter] = useState(ALL_VALUE);
   const [intentFilter, setIntentFilter] = useState(ALL_VALUE);
   const [lensFilter, setLensFilter] = useState(ALL_VALUE);
@@ -757,13 +894,53 @@ export function PromptsPage({
   );
   const [bulkGroupId, setBulkGroupId] = useState<string>(NONE_VALUE);
   const [generationOpen, setGenerationOpen] = useState(false);
-  const [generationEntityId, setGenerationEntityId] = useState<string>("");
+  const [generationEntityId, setGenerationEntityId] = useState<string>(
+    contextEntityId ?? ""
+  );
   const [generationWebsiteUrl, setGenerationWebsiteUrl] = useState("");
   const [generationResearchSummary, setGenerationResearchSummary] =
     useState("");
   const isCreateOpen = createOpen ?? internalCreateOpen;
   const setCreateOpen = onCreateOpenChange ?? setInternalCreateOpen;
 
+  useEffect(() => {
+    setEntityFilter(contextEntityId ?? ALL_VALUE);
+    setGroupFilter(ALL_VALUE);
+    setNewPromptForm((current) => {
+      const nextEntityId = contextEntityId ?? undefined;
+      if (current.entityId === nextEntityId) {
+        return current;
+      }
+      return {
+        ...current,
+        entityId: nextEntityId,
+        promptGroupId: undefined,
+      };
+    });
+    setGenerationEntityId(contextEntityId ?? "");
+  }, [contextEntityId]);
+  const entityFilterOptions = [
+    ...entities.map((entity) => ({
+      value: entity._id,
+      label: entity.name,
+    })),
+  ];
+  const groupFilterOptions = [
+    ...promptGroups
+      .filter(
+        (group) =>
+          entityFilter === ALL_VALUE ||
+          group.entityId === entityFilter ||
+          !group.entityId
+      )
+      .map((group) => ({
+        value: group._id,
+        label: group.name,
+      })),
+  ];
+  const intentFilterOptions = [...promptIntentCategoryOptions];
+  const lensFilterOptions = [...promptSentimentLensOptions];
+  const sourceFilterOptions = [...promptGeneratedByOptions];
   const filteredRows = useMemo(
     () =>
       rows.filter((row) => {
@@ -787,10 +964,18 @@ export function PromptsPage({
     [entityFilter, groupFilter, intentFilter, lensFilter, rows, sourceFilter]
   );
 
+  const groupedPromptRows = useMemo(
+    () => groupPromptsByEntity(filteredRows),
+    [filteredRows]
+  );
+
   const filteredGroups = useMemo(
     () =>
       promptGroups.filter((group) => {
         if (entityFilter !== ALL_VALUE && group.entityId !== entityFilter) {
+          return false;
+        }
+        if (groupFilter !== ALL_VALUE && group._id !== groupFilter) {
           return false;
         }
         if (
@@ -804,7 +989,7 @@ export function PromptsPage({
         }
         return true;
       }),
-    [entityFilter, intentFilter, lensFilter, promptGroups]
+    [entityFilter, groupFilter, intentFilter, lensFilter, promptGroups]
   );
 
   const queuePrompt = async (promptId: Id<"prompts">, label: string) => {
@@ -886,7 +1071,7 @@ export function PromptsPage({
     try {
       await onCreatePrompt(promptArgsFromForm(promptText, newPromptForm));
       setNewPromptText("");
-      setNewPromptForm(defaultPromptCategorisation());
+      setNewPromptForm(defaultPromptCategorisation(contextEntityId));
       setCreateOpen(false);
       toast.success("Prompt created.");
     } catch (error) {
@@ -914,6 +1099,24 @@ export function PromptsPage({
         selectedPromptIds.map((id) => onUpdatePrompt({ id, active: false }))
       );
       toast.success(`Archived ${selectedPromptIds.length} prompts.`);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
+
+  const bulkDelete = async () => {
+    const idsToDelete = selectedPromptIds;
+    if (!idsToDelete.length) return;
+
+    try {
+      await Promise.all(idsToDelete.map((id) => onDeletePrompt({ id })));
+      setSelectedPromptIds((current) =>
+        current.filter((promptId) => !idsToDelete.includes(promptId))
+      );
+      if (selectedPromptId && idsToDelete.includes(selectedPromptId)) {
+        onSelectPrompt(null);
+      }
+      toast.success(`Deleted ${idsToDelete.length} prompts.`);
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -982,121 +1185,88 @@ export function PromptsPage({
             columns={8}
           />
         ) : (
-          <Card className="min-w-0">
+          <Card size="sm" className="min-w-0">
             <CardHeader className="gap-3">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-                <div>
-                  <CardTitle>Prompt library</CardTitle>
-                  <p className="text-muted-foreground mt-1 text-sm">
-                    Categorise GEO/AEO prompts by intent, sentiment lens,
-                    entity, and group.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant={viewMode === "prompts" ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setViewMode("prompts")}
-                  >
-                    Prompts
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={viewMode === "groups" ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setViewMode("groups")}
-                  >
-                    Groups
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setGenerationEntityId(
-                        entities.find((entity) => entity.active)?._id ?? ""
-                      );
-                      setGenerationOpen(true);
-                    }}
-                  >
-                    <RefreshCw data-icon="inline-start" />
-                    Generate
-                  </Button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <SelectFilter
-                  label="Entity"
-                  value={entityFilter}
-                  onValueChange={(nextValue) => {
-                    setEntityFilter(nextValue);
-                    setGroupFilter(ALL_VALUE);
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  variant={viewMode === "prompts" ? "default" : "outline"}
+                  size="sm"
+                  onClick={() => setViewMode("prompts")}
+                >
+                  Prompts
+                </Button>
+                <Button
+                  type="button"
+                  variant={viewMode === "groups" ? "default" : "outline"}
+                  size="sm"
+                  onClick={() => setViewMode("groups")}
+                >
+                  Groups
+                </Button>
+                <DataTableFilterDropdown
+                  label="Filter prompts"
+                  groups={[
+                    {
+                      label: "Entity",
+                      values: entityFilter === ALL_VALUE ? [] : [entityFilter],
+                      options: entityFilterOptions,
+                      selectionMode: "single",
+                      emptyText: "No entities",
+                      onValuesChange: (values) => {
+                        setEntityFilter(values[0] ?? ALL_VALUE);
+                        setGroupFilter(ALL_VALUE);
+                      },
+                    },
+                    {
+                      label: "Group",
+                      values: groupFilter === ALL_VALUE ? [] : [groupFilter],
+                      options: groupFilterOptions,
+                      selectionMode: "single",
+                      emptyText: "No groups",
+                      onValuesChange: (values) =>
+                        setGroupFilter(values[0] ?? ALL_VALUE),
+                    },
+                    {
+                      label: "Intent",
+                      values: intentFilter === ALL_VALUE ? [] : [intentFilter],
+                      options: intentFilterOptions,
+                      selectionMode: "single",
+                      onValuesChange: (values) =>
+                        setIntentFilter(values[0] ?? ALL_VALUE),
+                    },
+                    {
+                      label: "Lens",
+                      values: lensFilter === ALL_VALUE ? [] : [lensFilter],
+                      options: lensFilterOptions,
+                      selectionMode: "single",
+                      onValuesChange: (values) =>
+                        setLensFilter(values[0] ?? ALL_VALUE),
+                    },
+                    {
+                      label: "Source",
+                      values: sourceFilter === ALL_VALUE ? [] : [sourceFilter],
+                      options: sourceFilterOptions,
+                      selectionMode: "single",
+                      onValuesChange: (values) =>
+                        setSourceFilter(values[0] ?? ALL_VALUE),
+                    },
+                  ]}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setGenerationEntityId(
+                      entities.find((entity) => entity.active)?._id ?? ""
+                    );
+                    setGenerationOpen(true);
                   }}
                 >
-                  <SelectItem value={ALL_VALUE}>All entities</SelectItem>
-                  {entities.map((entity) => (
-                    <SelectItem key={String(entity._id)} value={entity._id}>
-                      {entity.name}
-                    </SelectItem>
-                  ))}
-                </SelectFilter>
-                <SelectFilter
-                  label="Group"
-                  value={groupFilter}
-                  onValueChange={setGroupFilter}
-                >
-                  <SelectItem value={ALL_VALUE}>All groups</SelectItem>
-                  {promptGroups
-                    .filter(
-                      (group) =>
-                        entityFilter === ALL_VALUE ||
-                        group.entityId === entityFilter ||
-                        !group.entityId
-                    )
-                    .map((group) => (
-                      <SelectItem key={String(group._id)} value={group._id}>
-                        {group.name}
-                      </SelectItem>
-                    ))}
-                </SelectFilter>
-                <SelectFilter
-                  label="Intent"
-                  value={intentFilter}
-                  onValueChange={setIntentFilter}
-                >
-                  <SelectItem value={ALL_VALUE}>All intents</SelectItem>
-                  {promptIntentCategoryOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectFilter>
-                <SelectFilter
-                  label="Lens"
-                  value={lensFilter}
-                  onValueChange={setLensFilter}
-                >
-                  <SelectItem value={ALL_VALUE}>All lenses</SelectItem>
-                  {promptSentimentLensOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectFilter>
-                <SelectFilter
-                  label="Source"
-                  value={sourceFilter}
-                  onValueChange={setSourceFilter}
-                >
-                  <SelectItem value={ALL_VALUE}>All sources</SelectItem>
-                  {promptGeneratedByOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectFilter>
+                  <RefreshCw data-icon="inline-start" />
+                  Generate
+                </Button>
               </div>
 
               {selectedPromptIds.length ? (
@@ -1120,6 +1290,20 @@ export function PromptsPage({
                   >
                     Archive
                   </Button>
+                  <DeleteConfirmationDialog
+                    title="Delete selected prompts?"
+                    description={`This will permanently delete ${pluralize(
+                      selectedPromptIds.length,
+                      "selected prompt"
+                    )}.`}
+                    confirmLabel="Delete selected"
+                    onConfirm={bulkDelete}
+                  >
+                    <Button type="button" variant="destructive" size="sm">
+                      <Trash2 data-icon="inline-start" />
+                      Delete selected
+                    </Button>
+                  </DeleteConfirmationDialog>
                   <Select value={bulkGroupId} onValueChange={setBulkGroupId}>
                     <SelectTrigger size="sm" className="w-[220px]">
                       <SelectValue />
@@ -1159,8 +1343,8 @@ export function PromptsPage({
               ) : filteredRows.length === 0 ? (
                 <InlineEmpty text="No prompts match the current filters." />
               ) : (
-                <PromptTable
-                  rows={filteredRows}
+                <PromptEntityAccordion
+                  groups={groupedPromptRows}
                   providerOptions={providers}
                   selectedPromptId={selectedPromptId}
                   selectedPromptIds={selectedPromptIds}

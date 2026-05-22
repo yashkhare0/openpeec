@@ -26,6 +26,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { TooltipText } from "@/components/ui/tooltip-text";
 import { cn } from "@/lib/utils";
 import { statusTone } from "@/lib/statusTone";
 import { Eyebrow } from "@/components/ui/eyebrow";
@@ -39,10 +40,7 @@ import {
   type PromptSentimentLens,
 } from "@/lib/prompt-categorisation";
 import { InlineEmpty } from "./components/EmptyState";
-import {
-  clickableTableRowClassName,
-  InfoTooltip,
-} from "./components/InfoTooltip";
+import { clickableTableRowClassName } from "./components/InfoTooltip";
 import {
   DashboardCardSkeleton,
   DashboardListSkeleton,
@@ -263,14 +261,11 @@ export function PromptDetailPage({
       <div className="grid gap-4 px-4 lg:px-6 xl:grid-cols-[minmax(0,1.1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-4">
           <section className="space-y-4">
-            <div className="max-w-3xl space-y-2">
-              <h1 className="text-xl font-semibold tracking-tight">
-                {promptTitle}
-              </h1>
-              {showPromptBody ? (
+            {showPromptBody ? (
+              <div className="max-w-3xl">
                 <p className="text-muted-foreground text-sm">{promptBody}</p>
-              ) : null}
-            </div>
+              </div>
+            ) : null}
 
             <div className="grid gap-3 md:grid-cols-4">
               <MetricTile
@@ -707,11 +702,8 @@ function MetricTile({
 }) {
   return (
     <div className="bg-muted/20 rounded-lg p-3">
-      <Eyebrow as="div" className="flex items-center gap-1">
-        <span>{label}</span>
-        {tooltip ? (
-          <InfoTooltip label={`${label} definition`}>{tooltip}</InfoTooltip>
-        ) : null}
+      <Eyebrow as="div">
+        {tooltip ? <TooltipText content={tooltip}>{label}</TooltipText> : label}
       </Eyebrow>
       <p className="mt-2 text-2xl font-semibold tracking-tight">{value}</p>
       <p className="text-muted-foreground mt-1 text-xs">{detail}</p>
