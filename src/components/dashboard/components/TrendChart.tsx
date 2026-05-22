@@ -7,8 +7,8 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart";
+import { TooltipText } from "@/components/ui/tooltip-text";
 import { InlineEmpty } from "./EmptyState";
-import { InfoTooltip } from "./InfoTooltip";
 import { DashboardCardSkeleton } from "./LoadingState";
 
 type TrendPoint = {
@@ -73,13 +73,11 @@ export function TrendChart({
     <Card className="@container/chart">
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <CardTitle>Trend</CardTitle>
-            <InfoTooltip label="About trend metrics">
-              Citation quality is average source score. Coverage is daily run
-              volume against the range total.
-            </InfoTooltip>
-          </div>
+          <CardTitle>
+            <TooltipText content="Citation quality is average source score. Coverage is daily run volume against the range total.">
+              Trend
+            </TooltipText>
+          </CardTitle>
           <div className="text-muted-foreground flex flex-wrap items-center gap-3 text-xs">
             {allSeries.map((key) => (
               <span key={key} className="inline-flex items-center gap-2">

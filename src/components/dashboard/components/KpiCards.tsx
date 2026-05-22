@@ -1,8 +1,8 @@
 import { Card, CardContent } from "@/components/ui/card";
 import { Eyebrow } from "@/components/ui/eyebrow";
+import { TooltipText } from "@/components/ui/tooltip-text";
 import { cn } from "@/lib/utils";
 import { statusTone, type StatusTone } from "@/lib/statusTone";
-import { InfoTooltip } from "./InfoTooltip";
 import { DashboardMetricCardsSkeleton } from "./LoadingState";
 
 type Tone = "positive" | "negative" | "neutral";
@@ -29,12 +29,11 @@ export function KpiCards({
       {kpis.map((kpi) => (
         <Card key={kpi.label} className="shadow-none">
           <CardContent className="p-4">
-            <div className="flex items-center justify-between gap-2">
-              <Eyebrow>{kpi.label}</Eyebrow>
-              <InfoTooltip label={`About ${kpi.label}`}>
-                {kpiDefinition(kpi.label)}
-              </InfoTooltip>
-            </div>
+            <Eyebrow as="div">
+              <TooltipText content={kpiDefinition(kpi.label)}>
+                {kpi.label}
+              </TooltipText>
+            </Eyebrow>
             <div className="mt-3 space-y-1">
               <p className="text-2xl font-semibold tabular-nums">{kpi.value}</p>
               <p
