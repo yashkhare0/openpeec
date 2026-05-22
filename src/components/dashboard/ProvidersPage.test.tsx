@@ -79,8 +79,6 @@ describe("ProvidersPage", () => {
     expect(
       screen.getAllByRole("button", { name: "Ready: Deep link" }).length
     ).toBeGreaterThan(0);
-    expect(
-      screen.getAllByRole("button", { name: "Guest: Not supported" }).length
-    ).toBeGreaterThan(0);
+    expect(screen.getByText("Runner").className).toContain("underline");
   });
 });

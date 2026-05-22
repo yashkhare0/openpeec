@@ -15,9 +15,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { TooltipText } from "@/components/ui/tooltip-text";
 import { TooltipFocusable } from "@/components/ui/tooltip-focusable";
 import { InlineEmpty } from "./components/EmptyState";
-import { InfoTooltip } from "./components/InfoTooltip";
 import { DashboardTableCardSkeleton } from "./components/LoadingState";
 
 type SessionMode = "guest" | "stored";
@@ -113,14 +113,9 @@ function TooltipLabel({
   if (!tooltip) return <span className={className}>{children}</span>;
 
   return (
-    <TooltipFocusable
-      label={`${children}: ${tooltip}`}
-      tooltip={tooltip}
-      variant="help"
-      className={className}
-    >
+    <TooltipText content={tooltip} className={className}>
       {children}
-    </TooltipFocusable>
+    </TooltipText>
   );
 }
 
@@ -259,29 +254,19 @@ export function ProvidersPage({
                   <TableHead className="w-[125px]">State</TableHead>
                   <TableHead className="w-[160px]">Channel</TableHead>
                   <TableHead className="w-[140px]">
-                    <div className="flex items-center gap-1.5">
-                      <span>Session</span>
-                      <InfoTooltip label="Session details" className="size-4">
-                        Guest starts clean. Stored reuses a warmed local
-                        session.
-                      </InfoTooltip>
-                    </div>
+                    <TooltipText content="Guest starts clean. Stored reuses a warmed local session.">
+                      Session
+                    </TooltipText>
                   </TableHead>
                   <TableHead className="w-[190px]">
-                    <div className="flex items-center gap-1.5">
-                      <span>Profile</span>
-                      <InfoTooltip label="Profile details" className="size-4">
-                        Local path used by stored sessions.
-                      </InfoTooltip>
-                    </div>
+                    <TooltipText content="Local path used by stored sessions.">
+                      Profile
+                    </TooltipText>
                   </TableHead>
                   <TableHead className="w-[135px]">
-                    <div className="flex items-center gap-1.5">
-                      <span>Runner</span>
-                      <InfoTooltip label="Runner details" className="size-4">
-                        Provider contract readiness, not live worker health.
-                      </InfoTooltip>
-                    </div>
+                    <TooltipText content="Provider contract readiness, not live worker health.">
+                      Runner
+                    </TooltipText>
                   </TableHead>
                   <TableHead className="w-[130px] text-right">
                     Actions
