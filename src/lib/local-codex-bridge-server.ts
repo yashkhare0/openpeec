@@ -48,31 +48,6 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown) {
   res.end(JSON.stringify(payload));
 }
 
-function sendSseError(res: ServerResponse, model: string, message: string) {
-  const created = Math.floor(Date.now() / 1000);
-  const id = `chatcmpl-${randomUUID()}`;
-  res.writeHead(200, {
-    "Content-Type": "text/event-stream",
-    "Cache-Control": "no-cache, no-transform",
-    Connection: "keep-alive",
-  });
-  res.write(
-    `data: ${JSON.stringify({
-      id,
-      object: "chat.completion.chunk",
-      created,
-      model,
-      choices: [{ index: 0, delta: {}, finish_reason: "error" }],
-      error: {
-        message,
-        type: "codex_exec_error",
-      },
-    })}\n\n`
-  );
-  res.write("data: [DONE]\n\n");
-  res.end();
-}
-
 function clipText(value: string, maxLength: number) {
   if (value.length <= maxLength) {
     return value;
@@ -695,6 +670,102 @@ async function handleChatCompletions(
       normalizedMessages,
       responseFormatType === "json_object"
     );
+    const created = Math.floor(Date.now() / 1000);
+    const id = `chatcmpl-${randomUUID()}`;
+    const requestedModel =
+      requestBody.model ?? `${config.bridgeModel}:${config.bridgeReasoning}`;
+
+    if (requestBody.stream) {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      res.write(
+        `data: ${JSON.stringify({
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model: requestedModel,
+          choices: [
+            { index: 0, delta: { role: "assistant" }, finish_reason: null },
+          ],
+        })}\n\n`
+      );
+
+      const heartbeat = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) {
+          res.write(": keep-alive\n\n");
+        }
+      }, 15_000);
+      heartbeat.unref();
+
+      try {
+        const result = await runCodexExec(
+          config,
+          prompt,
+          allImagePaths,
+          outputSchema,
+          requestBody.model
+        );
+
+        if (!res.destroyed) {
+          res.write(
+            `data: ${JSON.stringify({
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model: result.responseModel,
+              choices: [
+                {
+                  index: 0,
+                  delta: { content: result.content },
+                  finish_reason: null,
+                },
+              ],
+            })}\n\n`
+          );
+          res.write(
+            `data: ${JSON.stringify({
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model: result.responseModel,
+              choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            })}\n\n`
+          );
+          res.write("data: [DONE]\n\n");
+          res.end();
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!res.destroyed) {
+          res.write(
+            `data: ${JSON.stringify({
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model: requestedModel,
+              choices: [{ index: 0, delta: {}, finish_reason: "error" }],
+              error: {
+                message,
+                type: "codex_exec_error",
+              },
+            })}\n\n`
+          );
+          res.write("data: [DONE]\n\n");
+          res.end();
+        }
+      } finally {
+        clearInterval(heartbeat);
+        await Promise.all(
+          cleanupPaths.map((cleanupPath) =>
+            fsp.rm(cleanupPath, { force: true })
+          )
+        );
+      }
+      return;
+    }
 
     try {
       const result = await runCodexExec(
@@ -704,55 +775,6 @@ async function handleChatCompletions(
         outputSchema,
         requestBody.model
       );
-
-      const created = Math.floor(Date.now() / 1000);
-      const id = `chatcmpl-${randomUUID()}`;
-
-      if (requestBody.stream) {
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-        });
-        res.write(
-          `data: ${JSON.stringify({
-            id,
-            object: "chat.completion.chunk",
-            created,
-            model: result.responseModel,
-            choices: [
-              { index: 0, delta: { role: "assistant" }, finish_reason: null },
-            ],
-          })}\n\n`
-        );
-        res.write(
-          `data: ${JSON.stringify({
-            id,
-            object: "chat.completion.chunk",
-            created,
-            model: result.responseModel,
-            choices: [
-              {
-                index: 0,
-                delta: { content: result.content },
-                finish_reason: null,
-              },
-            ],
-          })}\n\n`
-        );
-        res.write(
-          `data: ${JSON.stringify({
-            id,
-            object: "chat.completion.chunk",
-            created,
-            model: result.responseModel,
-            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-          })}\n\n`
-        );
-        res.write("data: [DONE]\n\n");
-        res.end();
-        return;
-      }
 
       sendJson(res, 200, {
         id,
@@ -772,16 +794,6 @@ async function handleChatCompletions(
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-
-      if (requestBody.stream) {
-        sendSseError(
-          res,
-          requestBody.model ??
-            `${config.bridgeModel}:${config.bridgeReasoning}`,
-          message
-        );
-        return;
-      }
 
       sendJson(res, 500, {
         error: {

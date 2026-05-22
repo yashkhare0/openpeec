@@ -513,7 +513,7 @@ describe("buildRunConfig", () => {
 });
 
 describe("resolveWorkerConfig", () => {
-  it("treats maxConcurrent as group concurrency for Camoufox", async () => {
+  it("keeps the requested run concurrency for Camoufox", async () => {
     const { resolveWorkerConfig } =
       await import("../runner/process-queued-runs.mjs");
 
