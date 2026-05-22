@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { MoreHorizontal } from "lucide-react";
 import { toast } from "sonner";
@@ -15,13 +16,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
   Sheet,
   SheetContent,
   SheetDescription,
@@ -36,14 +30,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { TooltipText } from "@/components/ui/tooltip-text";
 import { cn } from "@/lib/utils";
 import { statusTone } from "@/lib/statusTone";
 import { InlineEmpty } from "./components/EmptyState";
-import {
-  clickableTableRowClassName,
-  InfoTooltip,
-} from "./components/InfoTooltip";
+import { clickableTableRowClassName } from "./components/InfoTooltip";
 import { DashboardTableCardSkeleton } from "./components/LoadingState";
+import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 
 type TrackedKind = "brand" | "competitor" | "product" | "feature" | "other";
 
@@ -98,8 +91,6 @@ type TrackedEntitiesSheetProps = {
   entities: TrackedEntity[];
   newEntityName: string;
   onNewEntityName: (value: string) => void;
-  newEntityKind: TrackedKind;
-  onNewEntityKind: (value: TrackedKind) => void;
   newEntityDomain: string;
   onNewEntityDomain: (value: string) => void;
   onCreateEntity: (args: {
@@ -116,14 +107,6 @@ type TrackedEntitiesSheetProps = {
     id: Id<"trackedEntities">;
   }) => Promise<Id<"trackedEntities">>;
 };
-
-const trackedKindOptions: TrackedKind[] = [
-  "brand",
-  "competitor",
-  "product",
-  "feature",
-  "other",
-];
 
 function titleCase(value: string): string {
   return value
@@ -148,14 +131,16 @@ export function TrackedEntitiesSheet({
   entities,
   newEntityName,
   onNewEntityName,
-  newEntityKind,
-  onNewEntityKind,
   newEntityDomain,
   onNewEntityDomain,
   onCreateEntity,
   onUpdateEntity,
   onDeleteEntity,
 }: TrackedEntitiesSheetProps) {
+  const [entityToDelete, setEntityToDelete] = useState<TrackedEntity | null>(
+    null
+  );
+
   const createEntity = async () => {
     if (!newEntityName.trim()) {
       toast.error("Entity name is required.");
@@ -168,7 +153,7 @@ export function TrackedEntitiesSheet({
     try {
       await onCreateEntity({
         name: newEntityName.trim(),
-        kind: newEntityKind,
+        kind: "brand",
         ownedDomains: ownedDomains.length ? ownedDomains : undefined,
       });
       onNewEntityName("");
@@ -214,6 +199,20 @@ export function TrackedEntitiesSheet({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="w-full sm:max-w-md">
+        <DeleteConfirmationDialog
+          open={entityToDelete !== null}
+          onOpenChange={(dialogOpen) => {
+            if (!dialogOpen) setEntityToDelete(null);
+          }}
+          title="Delete entity?"
+          description={`This will permanently delete ${
+            entityToDelete?.name ?? "this entity"
+          } and remove it from tracking.`}
+          confirmLabel="Delete entity"
+          onConfirm={() =>
+            entityToDelete ? deleteEntity(entityToDelete._id) : undefined
+          }
+        />
         <SheetHeader>
           <SheetTitle>Tracked Entities</SheetTitle>
           <SheetDescription className="sr-only">
@@ -229,21 +228,6 @@ export function TrackedEntitiesSheet({
               placeholder="Entity name"
               className="h-8"
             />
-            <Select
-              value={newEntityKind}
-              onValueChange={(v) => onNewEntityKind(v as TrackedKind)}
-            >
-              <SelectTrigger className="h-8" aria-label="Entity kind">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {trackedKindOptions.map((kind) => (
-                  <SelectItem key={kind} value={kind}>
-                    {titleCase(kind)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
             <Input
               value={newEntityDomain}
               onChange={(e) => onNewEntityDomain(e.target.value)}
@@ -315,7 +299,7 @@ export function TrackedEntitiesSheet({
                             <DropdownMenuSeparator />
                             <DropdownMenuItem
                               variant="destructive"
-                              onSelect={() => void deleteEntity(entity._id)}
+                              onSelect={() => setEntityToDelete(entity)}
                             >
                               Delete
                             </DropdownMenuItem>
@@ -384,29 +368,23 @@ export function SourcesPage({
                       <TableHead>Type</TableHead>
                       <TableHead className="text-right">
                         <div className="flex items-center justify-end gap-1">
-                          Used share
-                          <InfoTooltip label="Used share definition">
-                            Share of captured source citations attributed to
-                            this domain.
-                          </InfoTooltip>
+                          <TooltipText content="Share of captured source citations attributed to this domain.">
+                            Used share
+                          </TooltipText>
                         </div>
                       </TableHead>
                       <TableHead className="text-right">
                         <div className="flex items-center justify-end gap-1">
-                          Responses
-                          <InfoTooltip label="Responses definition">
-                            Number of AI responses where this domain appeared as
-                            a source.
-                          </InfoTooltip>
+                          <TooltipText content="Number of AI responses where this domain appeared as a source.">
+                            Responses
+                          </TooltipText>
                         </div>
                       </TableHead>
                       <TableHead className="text-right">
                         <div className="flex items-center justify-end gap-1">
-                          Avg quality
-                          <InfoTooltip label="Average quality definition">
-                            Mean source quality score for responses citing this
-                            domain.
-                          </InfoTooltip>
+                          <TooltipText content="Mean source quality score for responses citing this domain.">
+                            Avg quality
+                          </TooltipText>
                         </div>
                       </TableHead>
                       <TableHead>Most used by</TableHead>

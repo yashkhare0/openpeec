@@ -84,38 +84,18 @@ export function SourceDetailPage({
     <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
       <div className="flex flex-col gap-4 px-4 lg:px-6">
         <section className="flex flex-col gap-4 border-b pb-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex min-w-0 items-start gap-3">
-              <div className="bg-muted mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md">
-                <img
-                  src={`https://www.google.com/s2/favicons?domain=${source.domain}&sz=64`}
-                  alt=""
-                  className="size-5 rounded-sm"
-                  onError={(event) => {
-                    (event.target as HTMLImageElement).style.display = "none";
-                  }}
-                />
-              </div>
-              <div className="min-w-0">
-                <h1 className="text-xl leading-tight font-semibold">
-                  <a
-                    href={sourceUrl(source.domain)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="focus-visible:ring-ring inline-flex max-w-full items-center gap-1.5 rounded-sm break-words underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
-                  >
-                    <span className="min-w-0 break-words">{source.domain}</span>
-                    <ExternalLinkIcon
-                      className="text-muted-foreground size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                  </a>
-                </h1>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Badge variant="outline">{titleCase(source.type)}</Badge>
-            </div>
+          <div className="flex flex-wrap items-start justify-end gap-2">
+            <Badge variant="outline">{titleCase(source.type)}</Badge>
+            <Button type="button" variant="outline" size="icon-sm" asChild>
+              <a
+                href={sourceUrl(source.domain)}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`Open ${source.domain}`}
+              >
+                <ExternalLinkIcon />
+              </a>
+            </Button>
           </div>
           <div className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3 xl:grid-cols-6">
             <Metric label="Responses" value={String(source.responseCount)} />
