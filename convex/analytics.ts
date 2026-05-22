@@ -2213,18 +2213,38 @@ export const listPrompts = query({
     generatedBy: v.optional(vPromptGeneratedBy),
   },
   handler: async (ctx, args) => {
-    let prompts = await ctx.db.query("prompts").collect();
+    const entityId = args.entityId;
+    const promptGroupId = args.promptGroupId;
+    const active = args.active;
+    let prompts =
+      entityId && promptGroupId
+        ? await ctx.db
+            .query("prompts")
+            .withIndex("entityId_promptGroupId", (q) =>
+              q.eq("entityId", entityId).eq("promptGroupId", promptGroupId)
+            )
+            .collect()
+        : entityId
+          ? await ctx.db
+              .query("prompts")
+              .withIndex("entityId", (q) => q.eq("entityId", entityId))
+              .collect()
+          : promptGroupId
+            ? await ctx.db
+                .query("prompts")
+                .withIndex("promptGroupId", (q) =>
+                  q.eq("promptGroupId", promptGroupId)
+                )
+                .collect()
+            : active !== undefined
+              ? await ctx.db
+                  .query("prompts")
+                  .withIndex("active", (q) => q.eq("active", active))
+                  .collect()
+              : await ctx.db.query("prompts").collect();
 
-    if (args.active !== undefined) {
-      prompts = prompts.filter((prompt) => prompt.active === args.active);
-    }
-    if (args.entityId) {
-      prompts = prompts.filter((prompt) => prompt.entityId === args.entityId);
-    }
-    if (args.promptGroupId) {
-      prompts = prompts.filter(
-        (prompt) => prompt.promptGroupId === args.promptGroupId
-      );
+    if (active !== undefined) {
+      prompts = prompts.filter((prompt) => prompt.active === active);
     }
     if (args.intentCategory) {
       prompts = prompts.filter(
@@ -3676,13 +3696,13 @@ export const listEntityVisibility = query({
       ctx.db.query("promptGroups").collect(),
       ctx.db.query("entityPromptGenerationRuns").collect(),
     ]);
-    const runs = (
-      await ctx.db
-        .query("promptRuns")
-        .withIndex("startedAt")
-        .order("desc")
-        .collect()
-    ).filter((run) => rangeStart === undefined || run.startedAt >= rangeStart);
+    const runs = await ctx.db
+      .query("promptRuns")
+      .withIndex("startedAt", (q) =>
+        rangeStart === undefined ? q : q.gte("startedAt", rangeStart)
+      )
+      .order("desc")
+      .collect();
     const successfulRuns = runs.filter((run) =>
       isSuccessfulRunStatus(run.status)
     );

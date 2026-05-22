@@ -464,6 +464,63 @@ test("queue workflow: enqueue single-provider run, claim group, complete success
   expect(queueAfter.queuedCount).toBe(0);
 });
 
+test("queued run claims respect maxConcurrent across providers", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(api.analytics.ensureProvidersSeeded, {});
+
+  const promptId = await t.mutation(api.analytics.createPrompt, {
+    promptText: "Compare OpenPeec across AI providers.",
+  });
+
+  const { queuedCount } = await t.mutation(
+    api.analytics.triggerSelectedPromptsNow,
+    {
+      promptIds: [promptId],
+      label: "provider-cap-test",
+      browserEngine: "playwright",
+      providerSlugs: ["openai", "google-ai-mode"],
+    }
+  );
+  expect(queuedCount).toBe(2);
+
+  const firstClaim = await t.mutation(api.analytics.claimNextQueuedPromptRun, {
+    browserEngine: "playwright",
+    runner: "convex-test-runner",
+    maxConcurrent: 1,
+  });
+  expect(firstClaim).not.toBeNull();
+
+  const queueDuringFirstRun = await t.query(api.analytics.getQueueStatus, {});
+  expect(queueDuringFirstRun.runningCount).toBe(1);
+  expect(queueDuringFirstRun.queuedCount).toBe(1);
+
+  const blockedClaim = await t.mutation(api.analytics.claimNextQueuedPromptRun, {
+    browserEngine: "playwright",
+    runner: "convex-test-runner",
+    maxConcurrent: 1,
+  });
+  expect(blockedClaim).toBeNull();
+
+  await t.mutation(api.analytics.completePromptRun, {
+    runId: firstClaim!.runId,
+    status: "success",
+    finishedAt: Date.now(),
+    responseText: "OpenPeec appears in one provider response.",
+    responseSummary: "One provider completed.",
+    citations: [],
+    runner: "convex-test-runner",
+    browserEngine: "playwright",
+  });
+
+  const secondClaim = await t.mutation(api.analytics.claimNextQueuedPromptRun, {
+    browserEngine: "playwright",
+    runner: "convex-test-runner",
+    maxConcurrent: 1,
+  });
+  expect(secondClaim).not.toBeNull();
+  expect(secondClaim!.runId).not.toBe(firstClaim!.runId);
+});
+
 test("completed prompt runs cap oversized response text", async () => {
   const t = convexTest(schema, modules);
   await t.mutation(api.analytics.ensureProvidersSeeded, {});
