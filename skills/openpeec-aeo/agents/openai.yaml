@@ -1,0 +1,4 @@
+interface:
+  display_name: "OpenPeec AEO"
+  short_description: "Audit AI mentions and citations without the dashboard"
+  default_prompt: "Use $openpeec-aeo to audit existing brand visibility and recommend the next content experiment."

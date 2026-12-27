@@ -1,5 +1,19 @@
 # OpenPeec for agents
 
+## Offline AEO
+
+Use the [OpenPeec AEO skill](../skills/openpeec-aeo/SKILL.md) to review saved answers and citations with Node 22+ alone. To expose `$openpeec-aeo` to other projects, link the checkout's `skills/openpeec-aeo` directory into `~/.agents/skills/openpeec-aeo` using a symlink or Windows directory junction. Keep the checkout in place.
+
+```sh
+node skills/openpeec-aeo/scripts/aeo.mjs list
+node skills/openpeec-aeo/scripts/aeo.mjs show LABEL
+node skills/openpeec-aeo/scripts/aeo.mjs show LABEL RUN_ID
+```
+
+For a new snapshot, run `node skills/openpeec-aeo/scripts/aeo.mjs save LABEL report ENTITY` or `save LABEL results KEY` against the existing database. Only the backend is needed (`pnpm dev:backend`). Local snapshots contain private answers under `~/.openpeec/aeo` and labels cannot be overwritten. A successful export can contain partial results. Review `summary` and `rows`.
+
+## CLI
+
 Run `pnpm -s openpeec help` for commands and exit codes. For a tool call from another checkout, run `node /absolute/path/to/openpeec/scripts/openpeec.mjs help`. The script reads the OpenPeec checkout's environment files. A process-level `VITE_CONVEX_URL` takes precedence. Confirm the target with `entities` before writing.
 
 ## Connect once
