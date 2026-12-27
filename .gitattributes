@@ -1,0 +1,3 @@
+# Vitest's module loader requires LF for these Node shebangs on Windows.
+scripts/openpeec.mjs text eol=lf
+skills/openpeec-aeo/scripts/aeo.mjs text eol=lf
