@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as agent from "../agent.js";
 import type * as analytics from "../analytics.js";
 import type * as cronvex from "../cronvex.js";
 import type * as http from "../http.js";
@@ -21,6 +22,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  agent: typeof agent;
   analytics: typeof analytics;
   cronvex: typeof cronvex;
   http: typeof http;

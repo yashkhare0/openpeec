@@ -11,8 +11,7 @@
     "headless": false,
     "camoufox": {
       "humanize": 0.8,
-      "geoip": false,
-      "addons": ["runner/addons/buster"]
+      "geoip": false
     }
   },
   "navigation": {
@@ -21,12 +20,7 @@
     "waitUntil": "domcontentloaded",
     "timeoutMs": 30000,
     "hopWaitUntil": "load",
-    "domainHops": [
-      { "url": "https://www.google.com/", "waitAfterMs": 6000 },
-      { "url": "https://en.wikipedia.org/wiki/Main_Page", "waitAfterMs": 5000 },
-      { "url": "https://github.com/", "waitAfterMs": 5000 },
-      { "googleSearch": "open source software", "waitAfterMs": 5000 }
-    ]
+    "domainHops": []
   },
   "prompt": {
     "text": "Hi how are you",
@@ -36,8 +30,6 @@
     "clearExisting": true
   },
   "extraction": {
-    "responseContainerSelector": "[data-message-author-role='assistant']:not([data-message-id*='request-placeholder']):last-of-type",
-    "responseTextSelector": "[data-message-author-role='assistant']:not([data-message-id*='request-placeholder']):last-of-type",
     "citationLinkSelector": "a[href]",
     "maxCitations": 20
   },

@@ -4,14 +4,23 @@
   "version": "0.0.0",
   "packageManager": "pnpm@11.1.0",
   "type": "module",
+  "bin": {
+    "openpeec": "./scripts/openpeec.mjs"
+  },
   "engines": {
     "node": ">=22.0.0",
     "pnpm": ">=11.1.0"
   },
   "scripts": {
+    "openpeec": "node scripts/openpeec.mjs",
     "doctor": "node scripts/doctor.mjs",
-    "predev": "node runner/install-camoufox.mjs && node runner/install-buster.mjs",
-    "dev": "npm-run-all --parallel dev:backend dev:frontend dev:runner dev:prompt-generation",
+    "predev": "node runner/install-camoufox.mjs",
+    "dev": "npm-run-all --parallel dev:backend dev:frontend dev:runner dev:bridge dev:mentions dev:prompt-generation",
+    "predev:agent": "node runner/install-camoufox.mjs",
+    "dev:agent": "npm-run-all --parallel dev:backend dev:agent-runner dev:bridge dev:mentions",
+    "dev:agent-runner": "node runner/process-queued-runs.mjs --config runner/example.monitor.json --headless --max-attempts 1 --poll-interval-ms 1000",
+    "dev:bridge": "tsx src/cli/codex-bridge-start.ts --if-needed",
+    "dev:mentions": "node runner/process-run-mention-analyses.mjs --poll-interval-ms 3000",
     "kill": "node scripts/kill-dev.mjs",
     "dev:frontend": "vite --open",
     "dev:backend": "node scripts/dev-backend.mjs",

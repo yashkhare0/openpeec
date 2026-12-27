@@ -125,7 +125,7 @@ async function reuseExistingBackend(convexUrl) {
   }
 }
 
-function runConvexDev() {
+function runConvexDev(convexUrl, siteUrl) {
   // Keep pnpm dev non-interactive when Convex needs to migrate the local backend binary.
   const args = [
     "exec",
@@ -139,8 +139,20 @@ function runConvexDev() {
   ];
   const childEnv = { ...process.env };
   const envFile = process.env.OPENPEEC_CONVEX_ENV_FILE?.trim();
-  const localCloudPort = process.env.OPENPEEC_CONVEX_LOCAL_CLOUD_PORT?.trim();
-  const localSitePort = process.env.OPENPEEC_CONVEX_LOCAL_SITE_PORT?.trim();
+  let localCloudPort = process.env.OPENPEEC_CONVEX_LOCAL_CLOUD_PORT?.trim();
+  let localSitePort = process.env.OPENPEEC_CONVEX_LOCAL_SITE_PORT?.trim();
+  if (!localCloudPort && !localSitePort && siteUrl) {
+    const cloud = new URL(convexUrl);
+    const site = new URL(siteUrl);
+    if (
+      [cloud, site].every(
+        (url) => url.port && ["localhost", "127.0.0.1"].includes(url.hostname)
+      )
+    ) {
+      localCloudPort = cloud.port;
+      localSitePort = site.port;
+    }
+  }
 
   if (childEnv.CONVEX_DEPLOYMENT === "") {
     delete childEnv.CONVEX_DEPLOYMENT;
@@ -233,7 +245,7 @@ async function main() {
       continue;
     }
 
-    runConvexDev();
+    runConvexDev(convexUrl, await resolveEnvValue("VITE_CONVEX_SITE_URL"));
     return;
   }
 }

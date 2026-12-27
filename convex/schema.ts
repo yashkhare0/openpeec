@@ -250,6 +250,14 @@ export default defineSchema({
     .index("slug", ["slug"])
     .index("active", ["active"]),
 
+  agentBatches: defineTable({
+    key: v.string(),
+    entityId: v.id("trackedEntities"),
+    promptIds: v.array(v.id("prompts")),
+    providers: v.array(v.string()),
+    runIds: v.array(v.id("promptRuns")),
+  }).index("key", ["key"]),
+
   promptRuns: defineTable({
     runGroupId: v.optional(v.string()),
     runGroupQueuedAt: v.optional(v.float64()),
@@ -317,6 +325,11 @@ export default defineSchema({
     .index("status_startedAt", ["status", "startedAt"])
     .index("runGroupId", ["runGroupId"])
     .index("runGroupId_startedAt", ["runGroupId", "startedAt"])
+    .index("prompt_provider_startedAt", [
+      "promptId",
+      "providerSlug",
+      "startedAt",
+    ])
     .index("promptId_startedAt", ["promptId", "startedAt"])
     .index("entityId_startedAt", ["entityId", "startedAt"])
     .index("promptGroupId_startedAt", ["promptGroupId", "startedAt"])
