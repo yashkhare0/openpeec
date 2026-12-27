@@ -380,7 +380,8 @@ test("entity visibility rolls up prompt curation, runs, mentions, and citations"
     _id: created.entityId,
     promptCount: 1,
     responseCount: 1,
-    mentionCount: 2,
+    // The name and its lower-case slug match the same occurrence.
+    mentionCount: 1,
     citationCount: 1,
     ownedCitationCount: 1,
     latestGeneration: {
@@ -494,11 +495,14 @@ test("queued run claims respect maxConcurrent across providers", async () => {
   expect(queueDuringFirstRun.runningCount).toBe(1);
   expect(queueDuringFirstRun.queuedCount).toBe(1);
 
-  const blockedClaim = await t.mutation(api.analytics.claimNextQueuedPromptRun, {
-    browserEngine: "playwright",
-    runner: "convex-test-runner",
-    maxConcurrent: 1,
-  });
+  const blockedClaim = await t.mutation(
+    api.analytics.claimNextQueuedPromptRun,
+    {
+      browserEngine: "playwright",
+      runner: "convex-test-runner",
+      maxConcurrent: 1,
+    }
+  );
   expect(blockedClaim).toBeNull();
 
   await t.mutation(api.analytics.completePromptRun, {

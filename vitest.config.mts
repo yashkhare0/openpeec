@@ -14,6 +14,7 @@ export default defineConfig({
       "src/**/*.{test,spec}.{ts,tsx}",
       "convex/**/*.{test,spec}.ts",
       "runner/**/*.{test,spec}.mjs",
+      "scripts/**/*.test.mjs",
     ],
     exclude: ["e2e/**", "node_modules/**", "dist/**"],
     environmentMatchGlobs: [

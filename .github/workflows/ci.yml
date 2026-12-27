@@ -16,7 +16,8 @@ permissions:
 jobs:
   quality:
     name: Quality gates
-    runs-on: ubuntu-latest
+    # Playwright 1.58.2 ships its Chromium dependency list for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
 
     steps:
@@ -27,7 +28,6 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: pnpm
 
       - name: Enable pnpm
         run: |

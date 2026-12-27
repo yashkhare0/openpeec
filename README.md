@@ -5,6 +5,18 @@ and content teams. It tracks prompts, provider runs, cited sources, and entity
 visibility so marketers can understand how their brand appears in AI-generated
 answers.
 
+## Agent quickstart
+
+The [OpenPeec CLI](docs/agents.md) returns one JSON object per command. Use it from an agent, a terminal or a CI job. If the stack is already running, start with `status`. Otherwise run `pnpm install` and `pnpm dev:agent` in a separate terminal for headless collection.
+
+```sh
+pnpm -s openpeec status
+pnpm -s openpeec entities
+pnpm -s openpeec report demoe --providers openai,google-ai-mode
+```
+
+Replace `demoe` with a slug from `entities`. These commands only read state. Use `pnpm -s openpeec help` for the machine-readable command list.
+
 ## One-command local stack
 
 Prerequisites:

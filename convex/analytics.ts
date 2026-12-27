@@ -310,7 +310,7 @@ function promptRunSnapshotFor(
   };
 }
 
-function normalizePromptTextForDedup(input: string): string {
+export function normalizePromptTextForDedup(input: string): string {
   return input.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
@@ -487,7 +487,7 @@ function latestRunStartedAt(runs: PromptRunDoc[]): number {
   return Math.max(...runs.map((run) => run.startedAt));
 }
 
-function sanitizeSlug(input: string): string {
+export function sanitizeSlug(input: string): string {
   return input
     .toLowerCase()
     .trim()
@@ -549,7 +549,7 @@ async function listProviderDocs(ctx: MutationCtx | QueryCtx) {
   return providers.sort(sortByName);
 }
 
-async function ensureDefaultProviders(
+export async function ensureDefaultProviders(
   ctx: MutationCtx
 ): Promise<ProviderDoc[]> {
   const existingProviders = await ctx.db.query("providers").collect();
@@ -562,7 +562,7 @@ async function ensureDefaultProviders(
     if (existing) {
       const nextPatch = compactPatch({
         name: definition.name,
-        url: definition.url,
+        url: existing.url.trim() || definition.url,
         channelSlug: existing.channelSlug ?? definition.channelSlug,
         channelName: existing.channelName ?? definition.channelName,
         transport: existing.transport ?? definition.transport,
@@ -573,7 +573,11 @@ async function ensureDefaultProviders(
           existing.promptQueryParam ?? definition.promptQueryParam,
         submitStrategy: existing.submitStrategy ?? definition.submitStrategy,
       });
-      if (Object.keys(nextPatch).length > 0) {
+      if (
+        Object.entries(nextPatch).some(
+          ([key, value]) => existing[key as keyof ProviderDoc] !== value
+        )
+      ) {
         await ctx.db.patch(existing._id, nextPatch);
       }
       continue;
@@ -941,7 +945,7 @@ async function deletePromptJobCron(
   await crons.delete(ctx, { id: cronId });
 }
 
-async function enqueuePromptRunDocs(
+export async function enqueuePromptRunDocs(
   ctx: MutationCtx,
   prompts: PromptDoc[],
   label?: string,
@@ -951,7 +955,8 @@ async function enqueuePromptRunDocs(
     browserEngine?: "playwright" | "camoufox" | "nodriver";
     providerSlugs?: string[];
   }
-): Promise<number> {
+): Promise<Id<"promptRuns">[]> {
+  const runIds: Id<"promptRuns">[] = [];
   const queuedAt = Date.now();
   const selectedProviderSlugs = options?.providerSlugs
     ? new Set(options.providerSlugs.map((slug) => slug.trim()).filter(Boolean))
@@ -1002,13 +1007,14 @@ async function enqueuePromptRunDocs(
         runLabel: label?.trim() || promptExcerpt,
       });
 
+      runIds.push(runId);
       if (!runGroupId) {
         runGroupId = String(runId);
         await ctx.db.patch(runId, { runGroupId });
       }
     }
   }
-  return prompts.length * queuedProviders.length;
+  return runIds;
 }
 
 async function assertPromptOwnership(
@@ -1376,12 +1382,14 @@ function extractEntityMentions(
   return trackedEntities
     .map((entity) => {
       const matchedTerms: string[] = [];
+      const seenTerms = new Set<string>();
       let mentionCount = 0;
       for (const term of getEntityTerms(entity)) {
         const normalizedTerm = normalizeAnalysisText(term);
-        if (!normalizedTerm) {
+        if (!normalizedTerm || seenTerms.has(normalizedTerm)) {
           continue;
         }
+        seenTerms.add(normalizedTerm);
         const matches = normalizedResponse.match(
           new RegExp(`\\b${escapeRegExp(normalizedTerm)}\\b`, "g")
         );
@@ -1454,21 +1462,33 @@ export const ensureProvidersSeeded = mutation({
 export const listProviders = query({
   handler: async (ctx) => {
     const providers = await listProviderDocs(ctx);
-    return providers.map((provider) => ({
-      _id: provider._id,
-      slug: provider.slug,
-      name: provider.name,
-      url: provider.url,
-      channelSlug: providerSnapshot(provider).channelSlug,
-      channelName: providerSnapshot(provider).channelName,
-      transport: providerSnapshot(provider).transport,
-      sessionMode: providerSnapshot(provider).sessionMode,
-      sessionProfileDir: providerSnapshot(provider).sessionProfileDir,
-      promptQueryParam: providerSnapshot(provider).promptQueryParam,
-      submitStrategy: providerSnapshot(provider).submitStrategy,
-      sessionJson: provider.sessionJson,
-      active: provider.active,
-    }));
+    return Promise.all(
+      providers.map(async (provider) => {
+        const lastRun = await ctx.db
+          .query("promptRuns")
+          .withIndex("providerSlug_startedAt", (q) =>
+            q.eq("providerSlug", provider.slug)
+          )
+          .order("desc")
+          .first();
+        return {
+          _id: provider._id,
+          slug: provider.slug,
+          name: provider.name,
+          url: provider.url,
+          channelSlug: providerSnapshot(provider).channelSlug,
+          channelName: providerSnapshot(provider).channelName,
+          transport: providerSnapshot(provider).transport,
+          sessionMode: providerSnapshot(provider).sessionMode,
+          sessionProfileDir: providerSnapshot(provider).sessionProfileDir,
+          promptQueryParam: providerSnapshot(provider).promptQueryParam,
+          submitStrategy: providerSnapshot(provider).submitStrategy,
+          latestStatus: lastRun?.status,
+          latestRunAt: lastRun?.startedAt,
+          active: provider.active,
+        };
+      })
+    );
   },
 });
 
@@ -2540,10 +2560,15 @@ export const triggerSelectedPromptsNow = mutation({
   },
   handler: async (ctx, args) => {
     const prompts = await assertPromptIdsOwned(ctx, args.promptIds);
-    const queuedCount = await enqueuePromptRunDocs(ctx, prompts, args.label, {
-      browserEngine: args.browserEngine,
-      providerSlugs: args.providerSlugs,
-    });
+    const { length: queuedCount } = await enqueuePromptRunDocs(
+      ctx,
+      prompts,
+      args.label,
+      {
+        browserEngine: args.browserEngine,
+        providerSlugs: args.providerSlugs,
+      }
+    );
     return { queuedCount };
   },
 });
@@ -2568,7 +2593,7 @@ export const triggerPromptGroupNow = mutation({
     if (!prompts.length) {
       throw new Error("Prompt group has no active prompts");
     }
-    const queuedCount = await enqueuePromptRunDocs(
+    const { length: queuedCount } = await enqueuePromptRunDocs(
       ctx,
       prompts,
       args.label?.trim() || promptGroup.name,
@@ -2599,7 +2624,7 @@ export const triggerEntityPromptsNow = mutation({
     if (!prompts.length) {
       throw new Error("Entity has no active prompts");
     }
-    const queuedCount = await enqueuePromptRunDocs(
+    const { length: queuedCount } = await enqueuePromptRunDocs(
       ctx,
       prompts,
       args.label?.trim() || entity.name,
@@ -2721,7 +2746,11 @@ export const triggerPromptJobNow = mutation({
     }
 
     const prompts = await assertPromptIdsOwned(ctx, job.promptIds);
-    const queuedCount = await enqueuePromptRunDocs(ctx, prompts, job.name);
+    const { length: queuedCount } = await enqueuePromptRunDocs(
+      ctx,
+      prompts,
+      job.name
+    );
     await ctx.db.patch(args.id, {
       lastTriggeredAt: Date.now(),
       lastQueuedCount: queuedCount,
@@ -2755,7 +2784,11 @@ export const triggerPromptJob = internalMutation({
       });
       return { queuedCount: 0 };
     }
-    const queuedCount = await enqueuePromptRunDocs(ctx, validPrompts, job.name);
+    const { length: queuedCount } = await enqueuePromptRunDocs(
+      ctx,
+      validPrompts,
+      job.name
+    );
     await ctx.db.patch(args.jobId, {
       lastTriggeredAt: Date.now(),
       lastQueuedCount: queuedCount,
@@ -3276,6 +3309,25 @@ export const completePromptRun = mutation({
   },
 });
 
+export const retryRunMentionAnalysis = mutation({
+  args: { runId: v.id("promptRuns") },
+  handler: async (ctx, { runId }) => {
+    const run = await ctx.db.get(runId);
+    if (
+      !run ||
+      !isSuccessfulRunStatus(run.status) ||
+      !run.responseText?.trim()
+    ) {
+      throw new Error("A saved answer is required for analysis.");
+    }
+    const mentions = await ctx.db
+      .query("runEntityMentions")
+      .withIndex("promptRunId", (q) => q.eq("promptRunId", runId))
+      .collect();
+    return queueRunMentionAnalysis(ctx, runId, mentions.length);
+  },
+});
+
 export const claimNextRunMentionAnalysis = mutation({
   args: {
     runner: v.optional(v.string()),
@@ -3287,15 +3339,23 @@ export const claimNextRunMentionAnalysis = mutation({
       .query("runMentionAnalyses")
       .withIndex("status_queuedAt", (q) => q.eq("status", "running"))
       .collect();
-    if (running.length >= maxConcurrent) {
+    // The worker aborts model requests after five minutes. An abandoned job
+    // must not occupy the only worker slot indefinitely.
+    const now = Date.now();
+    const expired = running.filter(
+      (job) => now - (job.startedAt ?? job.queuedAt) > 10 * 60_000
+    );
+    if (running.length - expired.length >= maxConcurrent) {
       return null;
     }
 
-    const queued = await ctx.db
-      .query("runMentionAnalyses")
-      .withIndex("status_queuedAt", (q) => q.eq("status", "queued"))
-      .order("asc")
-      .first();
+    const queued =
+      expired[0] ??
+      (await ctx.db
+        .query("runMentionAnalyses")
+        .withIndex("status_queuedAt", (q) => q.eq("status", "queued"))
+        .order("asc")
+        .first());
     if (!queued) {
       return null;
     }
@@ -3354,6 +3414,7 @@ export const claimNextRunMentionAnalysis = mutation({
 
     return {
       analysisId: queued._id,
+      startedAt,
       run: {
         id: run._id,
         promptId: run.promptId,
@@ -3407,6 +3468,7 @@ export const claimNextRunMentionAnalysis = mutation({
 export const completeRunMentionAnalysis = mutation({
   args: {
     analysisId: v.id("runMentionAnalyses"),
+    startedAt: v.optional(v.float64()),
     status: vMentionAnalysisStatus,
     model: v.optional(v.string()),
     error: v.optional(v.string()),
@@ -3431,6 +3493,16 @@ export const completeRunMentionAnalysis = mutation({
     const analysis = await ctx.db.get(args.analysisId);
     if (analysis == null) {
       throw new Error("Run mention analysis not found");
+    }
+    if (
+      analysis.status !== "running" ||
+      (args.startedAt !== undefined && args.startedAt !== analysis.startedAt)
+    ) {
+      return {
+        analysisId: analysis._id,
+        ignored: true,
+        codexMentionCount: analysis.codexMentionCount ?? 0,
+      };
     }
 
     if (args.status !== "success") {
@@ -3480,6 +3552,7 @@ export const completeRunMentionAnalysis = mutation({
       existingMentions.map((mention) => [mentionKeyFor(mention), mention])
     );
 
+    const seen = new Set<string>();
     let codexMentionCount = 0;
     let candidateMentionCount = 0;
     for (const rawMention of args.mentions ?? []) {
@@ -3504,6 +3577,8 @@ export const completeRunMentionAnalysis = mutation({
       const key = trackedEntity
         ? `entity:${String(trackedEntity._id)}`
         : `candidate:${slug}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       const existing = existingByKey.get(key);
       const mentionCount = Math.max(
         1,
@@ -3591,7 +3666,7 @@ const trackedEntityCreateArgs = {
   active: v.optional(v.boolean()),
 };
 
-async function insertTrackedEntity(
+export async function insertTrackedEntity(
   ctx: MutationCtx,
   args: {
     name: string;
@@ -4956,6 +5031,11 @@ export const getPromptRun = query({
       .query("runEntityMentions")
       .withIndex("promptRunId", (q) => q.eq("promptRunId", args.id))
       .collect();
+    const analysis = await ctx.db
+      .query("runMentionAnalyses")
+      .withIndex("promptRunId", (q) => q.eq("promptRunId", args.id))
+      .order("desc")
+      .first();
 
     let output = null;
     if (run.output) {
@@ -4996,6 +5076,13 @@ export const getPromptRun = query({
           }
         : null,
       output,
+      mentionAnalysis: analysis
+        ? {
+            status: analysis.status,
+            model: analysis.model,
+            warnings: analysis.warnings,
+          }
+        : null,
       mentions: mentionSnapshots.map((mention) => ({
         entityId: mention.trackedEntityId,
         analysisId: mention.analysisId,

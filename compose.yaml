@@ -96,6 +96,7 @@ services:
       sh -lc "pnpm codex:bridge:start"
     environment:
       CODEX_BRIDGE_PORT: "8081"
+      CODEX_BRIDGE_HOST: "0.0.0.0"
       CODEX_BRIDGE_API_KEY: ${CODEX_BRIDGE_API_KEY:-change-me}
       CODEX_BRIDGE_MODEL: ${CODEX_BRIDGE_MODEL:-gpt-5.5}
       CODEX_BRIDGE_REASONING: ${CODEX_BRIDGE_REASONING:-medium}
@@ -106,7 +107,7 @@ services:
       start_period: 30s
       retries: 12
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     volumes:
       - .:/app
       - node_modules:/app/node_modules

@@ -866,7 +866,11 @@ export async function serveLocalCodexBridge(config: LocalCodexBridgeConfig) {
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(Number(config.bridgePort), () => resolve());
+    server.listen(
+      Number(config.bridgePort),
+      process.env.CODEX_BRIDGE_HOST || "127.0.0.1",
+      () => resolve()
+    );
   });
 
   console.log(

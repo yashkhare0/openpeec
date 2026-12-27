@@ -46,8 +46,9 @@ function parseArgs(argv) {
       args.once = true;
       continue;
     }
-    if (token === "--headed") {
-      args.headed = true;
+    if (token === "--headed" || token === "--headless") {
+      args.headed = token === "--headed";
+      args.headless = token === "--headless";
       continue;
     }
     if (token === "--poll-interval-ms") {
@@ -535,6 +536,9 @@ async function main() {
   const convexUrl = await resolveConvexUrl();
 
   const baseConfig = await readJsonFile(resolvePathIfRelative(cliArgs.config));
+  if (cliArgs.headless) {
+    baseConfig.browser = { ...baseConfig.browser, headless: true };
+  }
   const workerConfig = resolveWorkerConfig(baseConfig, cliArgs);
   const client = new ConvexHttpClient(convexUrl);
   const activeTasks = new Set();
@@ -567,11 +571,7 @@ async function main() {
         }
 
         workerState.lastPreflightReason = null;
-        const claimedRun = await claimNextRun(
-          client,
-          workerConfig,
-          cliArgs
-        );
+        const claimedRun = await claimNextRun(client, workerConfig, cliArgs);
         if (!claimedRun) {
           break;
         }
