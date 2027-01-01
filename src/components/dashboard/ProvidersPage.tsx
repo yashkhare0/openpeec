@@ -32,6 +32,8 @@ type ProviderRow = {
   transport?: "browser";
   sessionMode?: SessionMode;
   sessionProfileDir?: string;
+  latestStatus?: string;
+  latestRunAt?: number;
   promptQueryParam?: string;
   submitStrategy?: "type" | "deeplink";
   active: boolean;
@@ -52,31 +54,6 @@ function sessionModeLabel(mode: SessionMode | undefined) {
   return mode === "stored" ? "Stored" : "Guest";
 }
 
-function profileStatus(
-  provider: ProviderRow,
-  sessionMode: SessionMode,
-  supportsStoredSession: boolean
-) {
-  if (!supportsStoredSession) {
-    return {
-      label: "Guest only",
-      detail: undefined,
-    };
-  }
-
-  if (!provider.sessionProfileDir) {
-    return {
-      label: "Not warmed",
-      detail: "Warm once",
-    };
-  }
-
-  return {
-    label: provider.sessionProfileDir,
-    detail: sessionMode === "stored" ? "In use" : "Saved",
-  };
-}
-
 function readinessStatus(provider: ProviderRow, runnable: boolean) {
   if (!runnable) {
     return {
@@ -87,7 +64,7 @@ function readinessStatus(provider: ProviderRow, runnable: boolean) {
   }
 
   return {
-    label: "Ready",
+    label: "Supported",
     detail:
       provider.submitStrategy === "deeplink" || provider.promptQueryParam
         ? "Deep link"
@@ -190,9 +167,10 @@ export function ProvidersPage({
       toast.success(
         result.status === "already_open"
           ? "Session window is already open."
-          : "Session window opened.",
+          : "Opening session window…",
         {
-          description: "Warm the saved local session once.",
+          description:
+            "Sign in, wait for the provider to load, then close the window. Enable Stored before retrying.",
         }
       );
     } catch (error) {
@@ -259,8 +237,8 @@ export function ProvidersPage({
                     </TooltipText>
                   </TableHead>
                   <TableHead className="w-[190px]">
-                    <TooltipText content="Local path used by stored sessions.">
-                      Profile
+                    <TooltipText content="Most recent attempt across all prompts.">
+                      Latest run
                     </TooltipText>
                   </TableHead>
                   <TableHead className="w-[135px]">
@@ -278,14 +256,9 @@ export function ProvidersPage({
                   const sessionMode =
                     provider.sessionMode ??
                     (provider.slug === "openai" ? "stored" : "guest");
-                  const supportsStoredSession = provider.slug === "openai";
                   const runnable = RUNNABLE_PROVIDER_SLUGS.has(provider.slug);
+                  const supportsStoredSession = runnable;
                   const canToggleActive = runnable || provider.active;
-                  const profile = profileStatus(
-                    provider,
-                    sessionMode,
-                    supportsStoredSession
-                  );
                   const readiness = readinessStatus(provider, runnable);
                   const stateLabel = providerStateLabel(provider, runnable);
                   const activeSwitchId = `provider-active-${provider.slug}`;
@@ -365,11 +338,14 @@ export function ProvidersPage({
                       <TableCell className="whitespace-normal">
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium">
-                            {profile.label}
+                            {provider.latestStatus
+                              ? provider.latestStatus[0].toUpperCase() +
+                                provider.latestStatus.slice(1)
+                              : "No runs"}
                           </p>
-                          {profile.detail ? (
+                          {provider.latestRunAt ? (
                             <p className="text-muted-foreground truncate text-xs">
-                              {profile.detail}
+                              {new Date(provider.latestRunAt).toLocaleString()}
                             </p>
                           ) : null}
                         </div>
@@ -395,6 +371,7 @@ export function ProvidersPage({
                             size="sm"
                             variant="outline"
                             disabled={!supportsStoredSession}
+                            aria-label={`Open ${provider.name} session`}
                             onClick={() => void openSession(provider)}
                           >
                             <KeyRound data-icon="inline-start" />

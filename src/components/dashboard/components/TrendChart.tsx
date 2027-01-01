@@ -13,7 +13,7 @@ import { DashboardCardSkeleton } from "./LoadingState";
 
 type TrendPoint = {
   label: string;
-  citation: number;
+  citation?: number;
   coverage: number;
 };
 
@@ -126,7 +126,7 @@ export function TrendChart({
                 stroke={chartConfig[key].color}
                 strokeWidth={2}
                 strokeOpacity={1}
-                dot={false}
+                dot={trend.length <= 7 ? { r: 3 } : false}
                 activeDot={{ r: 4 }}
               />
             ))}

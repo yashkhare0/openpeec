@@ -165,6 +165,9 @@ function isKillCandidate(processInfo, projectRoot) {
   const devMarkers = [
     "vite",
     "runner/process-queued-runs.mjs",
+    "runner/process-run-mention-analyses.mjs",
+    "runner/process-entity-prompt-generations.mjs",
+    "src/cli/codex-bridge-start.ts",
     "runner/run-monitor.mjs",
     "scripts/dev-backend.mjs",
     "npm-run-all",

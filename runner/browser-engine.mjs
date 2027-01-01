@@ -11,6 +11,7 @@ import {
   getPlaywrightPreflight,
   launchPlaywrightBrowserContext,
 } from "./engines/playwright.mjs";
+import { readProxyUrls, selectProxy } from "./proxy.mjs";
 
 export const DEFAULT_BROWSER_ENGINE = "playwright";
 export const CAMOUFOX_ENGINE = "camoufox";
@@ -49,6 +50,14 @@ export { resolveCamoufoxPython, resolveNodriverPython };
 export async function getBrowserEnginePreflight(browserOptions = {}) {
   const engine = normalizeBrowserEngine(browserOptions.engine);
   if (engine === NODRIVER_ENGINE) {
+    if ((await readProxyUrls()).length) {
+      return {
+        ok: false,
+        status: "blocked",
+        reason:
+          "Proxy configuration error: use Camoufox or Playwright for proxied runs.",
+      };
+    }
     return await getNodriverPreflight(browserOptions);
   }
 
@@ -64,27 +73,27 @@ export async function launchRunnerBrowserContext({
   contextOptions,
   persistentProfileDir,
   headed,
+  targetUrl,
 }) {
   const engine = normalizeBrowserEngine(browserOptions.engine);
   const warnings = [];
-
-  if (engine === CAMOUFOX_ENGINE) {
-    const session = await launchCamoufoxBrowserContext({
-      browserOptions,
-      contextOptions,
-      persistentProfileDir,
-      headed,
-    });
-    return {
-      engine,
-      ...session,
-      warnings: [...warnings, ...session.warnings],
-    };
+  const urls = await readProxyUrls();
+  if (
+    urls.length &&
+    (contextOptions?.proxy || browserOptions.camoufox?.proxy)
+  ) {
+    throw new Error(
+      "Proxy configuration error: specify proxy settings in only one place."
+    );
   }
-
-  const session = await launchPlaywrightBrowserContext({
+  const proxy = await selectProxy(targetUrl, urls, warnings);
+  const launch =
+    engine === CAMOUFOX_ENGINE
+      ? launchCamoufoxBrowserContext
+      : launchPlaywrightBrowserContext;
+  const session = await launch({
     browserOptions,
-    contextOptions,
+    contextOptions: proxy ? { ...contextOptions, proxy } : contextOptions,
     persistentProfileDir,
     headed,
   });

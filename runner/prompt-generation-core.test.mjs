@@ -104,5 +104,9 @@ describe("prompt generation core", () => {
     expect(prompt).toContain("risk_objection");
     expect(prompt).toContain("The prompt intentionally probes objections");
     expect(prompt).toContain("Citation/source audit");
+    expect(prompt).toContain("unaided questions");
+    expect(prompt).toContain(
+      "Only include brand checks or named comparisons if the brief explicitly requests them"
+    );
   });
 });

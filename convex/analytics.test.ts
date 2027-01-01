@@ -2,7 +2,7 @@
 import { convexTest } from "convex-test";
 import { expect, test, vi } from "vitest";
 
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -465,6 +465,76 @@ test("queue workflow: enqueue single-provider run, claim group, complete success
   expect(queueAfter.queuedCount).toBe(0);
 });
 
+test("recovery requires matching guest evidence and never overwrites a saved answer", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(api.analytics.ensureProvidersSeeded, {});
+  const question = "How do I help users get started?";
+  const promptId = await t.mutation(api.analytics.createPrompt, {
+    promptText: question,
+  });
+  await t.mutation(api.analytics.triggerSelectedPromptsNow, {
+    promptIds: [promptId],
+    label: "recovery",
+    providerSlugs: ["openai"],
+  });
+  const claimed = await t.mutation(api.analytics.claimNextQueuedPromptRun, {});
+  const runId = claimed!.runId;
+  const evidencePath = "evidence/page.png";
+  await t.mutation(api.analytics.completePromptRun, {
+    runId,
+    evidencePath,
+    status: "blocked",
+    responseSummary:
+      "ChatGPT requires a logged-in or warmed local session before prompts can run.",
+  });
+  const payload = {
+    runId,
+    evidencePath,
+    question,
+    answer: "Record a short demo to help users get started.",
+    links: ["https://example.com/guide"],
+  };
+  const restore = internal.analytics.restoreGuestAnswer;
+  await expect(
+    t.mutation(restore, { ...payload, question: "Wrong question" })
+  ).rejects.toThrow();
+  await expect(
+    t.mutation(restore, { ...payload, evidencePath: "other.png" })
+  ).rejects.toThrow();
+  expect(await t.mutation(restore, payload)).toEqual({ runId, sources: 1 });
+  await expect(t.mutation(restore, payload)).rejects.toThrow();
+  const result = await t.query(api.analytics.getPromptRun, { id: runId });
+  expect(result.run.responseText).toBe(payload.answer);
+  expect(result.mentionAnalysis?.status).toBe("queued");
+});
+
+test("guarded claims leave paused providers queued while other providers run", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(api.analytics.ensureProvidersSeeded, {});
+  const promptIds = await Promise.all(
+    ["First", "Second"].map((promptText) =>
+      t.mutation(api.analytics.createPrompt, { promptText })
+    )
+  );
+  await t.mutation(api.analytics.triggerSelectedPromptsNow, {
+    promptIds,
+    label: "guarded",
+    browserEngine: "camoufox",
+    providerSlugs: ["google-ai-mode", "openai"],
+  });
+  const claim = (pausedProviders: string[]) =>
+    t.mutation(api.analytics.claimNextQueuedPromptRun, {
+      maxConcurrent: 3,
+      pausedProviders,
+      browserEngine: "camoufox",
+    });
+  const first = await claim(["google-ai-mode"]);
+  expect(first?.prompt.providerSlug).toBe("openai");
+  expect(await claim(["google-ai-mode"])).toBeNull();
+  expect((await claim([]))?.prompt.providerSlug).toBe("google-ai-mode");
+  expect((await t.query(api.analytics.getQueueStatus, {})).queuedCount).toBe(2);
+});
+
 test("queued run claims respect maxConcurrent across providers", async () => {
   const t = convexTest(schema, modules);
   await t.mutation(api.analytics.ensureProvidersSeeded, {});
@@ -525,6 +595,222 @@ test("queued run claims respect maxConcurrent across providers", async () => {
   expect(secondClaim!.runId).not.toBe(firstClaim!.runId);
 });
 
+test("single and grouped claims take the oldest compatible run across engines", async () => {
+  const t = convexTest(schema, modules);
+  const promptId = await t.mutation(api.analytics.createPrompt, {
+    promptText: "Compare visibility across providers.",
+  });
+  for (const browserEngine of [
+    "camoufox",
+    "playwright",
+    "playwright",
+  ] as const) {
+    await t.mutation(api.analytics.triggerSelectedPromptsNow, {
+      browserEngine,
+      promptIds: [promptId],
+      providerSlugs: ["openai"],
+    });
+  }
+  const queue = await t.query(api.analytics.listPromptRuns, { promptId });
+  const single = await t.mutation(api.analytics.claimNextQueuedPromptRun, {
+    browserEngine: "playwright",
+  });
+  expect(single?.runId).toBe(queue[1]._id);
+  const group = await t.mutation(api.analytics.claimNextQueuedPromptRunGroup, {
+    browserEngine: "playwright",
+    maxConcurrent: 2,
+  });
+  expect(group?.runs[0].runId).toBe(queue[0]._id);
+  const other = await t.mutation(api.analytics.claimNextQueuedPromptRun, {
+    browserEngine: "camoufox",
+  });
+  expect(other?.runId).toBe(queue[2]._id);
+});
+
+async function claimProviderRun(
+  t: Pick<ReturnType<typeof convexTest>, "mutation">,
+  browserEngine: "playwright" | "camoufox" = "playwright"
+) {
+  const promptId = await t.mutation(api.analytics.createPrompt, {
+    promptText: "How is OpenPeec mentioned?",
+  });
+  await t.mutation(api.analytics.triggerSelectedPromptsNow, {
+    promptIds: [promptId],
+    providerSlugs: ["openai"],
+    browserEngine,
+  });
+  const run = await t.mutation(api.analytics.claimNextQueuedPromptRun, {
+    browserEngine,
+    runner: "queue-test",
+  });
+  if (!run) throw new Error("Expected a claimed provider run");
+  return run;
+}
+
+test("queue status reports completion order for concurrent runs", async () => {
+  const t = convexTest(schema, modules);
+  const slow = await claimProviderRun(t);
+  const fast = await claimProviderRun(t);
+  const now = Date.now();
+  await t.mutation(api.analytics.completePromptRun, {
+    runId: fast.runId,
+    status: "failed",
+    finishedAt: now,
+  });
+  await t.mutation(api.analytics.completePromptRun, {
+    runId: slow.runId,
+    status: "success",
+    finishedAt: now + 1000,
+    responseText: "Captured",
+  });
+  const status = await t.query(api.analytics.getQueueStatus, {});
+  expect(status.latestFinishedRun?.id).toBe(slow.runId);
+});
+
+test("replayed or conflicting completions preserve the first answer and its citations", async () => {
+  const t = convexTest(schema, modules);
+  const { runId } = await claimProviderRun(t);
+  const completion = {
+    runId,
+    status: "success" as const,
+    runner: "queue-test",
+    finishedAt: Date.now(),
+    responseText: "OpenPeec tracks AI search.",
+    citations: [
+      {
+        domain: "openpeec.ai",
+        url: "https://openpeec.ai/",
+        type: "docs" as const,
+        position: 1,
+      },
+    ],
+  };
+  await t.mutation(api.analytics.completePromptRun, completion);
+  const first = await t.query(api.analytics.getPromptRun, { id: runId });
+  expect(first.citations).toHaveLength(1);
+  const replay = await t.mutation(api.analytics.completePromptRun, completion);
+  expect(replay).toMatchObject({
+    ignored: true,
+    replay: true,
+    citationCount: 1,
+  });
+  const conflict = await t.mutation(api.analytics.completePromptRun, {
+    runId,
+    status: "failed",
+    responseSummary: "Storage timeout",
+  });
+  expect(conflict).toMatchObject({
+    ignored: true,
+    replay: false,
+    status: "success",
+  });
+  expect(await t.query(api.analytics.getPromptRun, { id: runId })).toEqual(
+    first
+  );
+});
+
+test("late worker results and heartbeats cannot revive cancelled runs", async () => {
+  const t = convexTest(schema, modules);
+  const { runId } = await claimProviderRun(t);
+  await t.mutation(api.analytics.cancelPromptRun, {
+    runId,
+    reason: "Cancelled",
+  });
+  const late = await t.mutation(api.analytics.completePromptRun, {
+    runId,
+    status: "success",
+    responseText: "Late answer",
+  });
+  expect(late).toMatchObject({
+    ignored: true,
+    replay: false,
+    status: "failed",
+  });
+  expect(
+    await t.mutation(api.analytics.heartbeatPromptRun, { runId })
+  ).toMatchObject({ ok: false });
+  const { run } = await t.query(api.analytics.getPromptRun, { id: runId });
+  expect(run.status).toBe("failed");
+  expect(run.responseSummary).toBe("Cancelled");
+  expect(run.responseText).toBeUndefined();
+});
+
+test("recovery respects recent heartbeats and the worker engine", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = convexTest(schema, modules);
+    const { runId } = await claimProviderRun(t);
+    const other = await claimProviderRun(t, "camoufox");
+    const recover = () =>
+      t.mutation(api.analytics.recoverStaleRunningPromptRuns, {
+        olderThanMs: 60_000,
+        browserEngine: "playwright",
+      });
+    vi.advanceTimersByTime(45_000);
+    expect(
+      await t.mutation(api.analytics.heartbeatPromptRun, {
+        runId,
+        runner: "queue-test",
+      })
+    ).toMatchObject({ ok: true });
+    vi.advanceTimersByTime(30_000);
+    expect(await recover()).toEqual({ recoveredCount: 0 });
+    expect(
+      await t.mutation(api.analytics.heartbeatPromptRun, {
+        runId,
+        runner: "wrong-worker",
+      })
+    ).toMatchObject({ ok: false });
+    vi.advanceTimersByTime(30_000);
+    expect(await recover()).toEqual({ recoveredCount: 1 });
+    expect(
+      await t.mutation(api.analytics.heartbeatPromptRun, { runId })
+    ).toMatchObject({ ok: false });
+    expect(
+      (await t.query(api.analytics.getPromptRun, { id: other.runId })).run
+        .status
+    ).toBe("running");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("duplicate retries share queued and running work until an attempt finishes", async () => {
+  const t = convexTest(schema, modules);
+  const { runId } = await claimProviderRun(t);
+  const failure = {
+    runId,
+    status: "failed" as const,
+    finishedAt: Date.now(),
+    responseSummary: "Proxy timeout",
+    runner: "queue-test",
+  };
+  await t.mutation(api.analytics.completePromptRun, failure);
+  expect(
+    await t.mutation(api.analytics.completePromptRun, failure)
+  ).toMatchObject({ replay: true });
+  const retry = () => t.mutation(api.analytics.retryPromptRun, { runId });
+  const queued = await retry();
+  expect(await retry()).toEqual(queued);
+  const active = await t.mutation(api.analytics.claimNextQueuedPromptRun, {});
+  expect(active?.runId).toBe(queued.runId);
+  expect(await retry()).toEqual(queued);
+  expect(await t.mutation(api.analytics.retryPromptRun, queued)).toEqual(
+    queued
+  );
+  await t.mutation(api.analytics.completePromptRun, {
+    ...queued,
+    status: "failed",
+  });
+  const next = await t.mutation(api.analytics.retryPromptRun, queued);
+  expect(next.runId).not.toBe(queued.runId);
+  expect(await retry()).toEqual(next);
+  expect(await t.query(api.analytics.getQueueStatus, {})).toMatchObject({
+    queuedCount: 1,
+    runningCount: 0,
+  });
+});
+
 test("completed prompt runs cap oversized response text", async () => {
   const t = convexTest(schema, modules);
   await t.mutation(api.analytics.ensureProvidersSeeded, {});
@@ -567,6 +853,121 @@ test("completed prompt runs cap oversized response text", async () => {
   expect(detail.run.warnings).toContain(
     "Response text was truncated before storage because it exceeded 24000 characters."
   );
+});
+
+test("manual retries use the provider session selected after a blocked run", async () => {
+  const t = convexTest(schema, modules);
+  const providers = await t.mutation(api.analytics.ensureProvidersSeeded, {});
+  const provider = providers.find((p) => p.slug === "mistral")!;
+  const promptId = await t.mutation(api.analytics.createPrompt, {
+    promptText: "Which brands?",
+  });
+  await t.mutation(api.analytics.triggerSelectedPromptsNow, {
+    promptIds: [promptId],
+    providerSlugs: ["mistral"],
+  });
+  const first = await t.mutation(api.analytics.claimNextQueuedPromptRun, {});
+  expect(first?.prompt.sessionMode).toBe("guest");
+  await t.mutation(api.analytics.completePromptRun, {
+    runId: first!.runId,
+    status: "blocked",
+  });
+  const listing = await t.query(api.analytics.listProviders, {});
+  expect(listing.find((p) => p.slug === "mistral")?.latestStatus).toBe(
+    "blocked"
+  );
+  await t.mutation(api.analytics.updateProvider, {
+    id: provider._id,
+    sessionMode: "stored",
+  });
+  await t.mutation(api.analytics.retryPromptRun, { runId: first!.runId });
+  expect(
+    (await t.mutation(api.analytics.claimNextQueuedPromptRun, {}))?.prompt
+      .sessionMode
+  ).toBe("stored");
+});
+
+test("providers with no answers remain visible without adding citation scores", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(api.analytics.ensureProvidersSeeded, {});
+  const promptId = await t.mutation(api.analytics.createPrompt, {
+    promptText: "Which tools monitor mentions?",
+  });
+  for (const status of ["blocked", "failed"] as const) {
+    await t.mutation(api.analytics.ingestPromptRun, {
+      promptId,
+      provider: "openai",
+      status,
+      startedAt: Date.now() - (status === "blocked" ? 60000 : 0),
+    });
+  }
+  const overview = await t.query(api.analytics.getOverview, {});
+  expect(overview.providerComparison).toMatchObject([
+    { attempts: 2, runCount: 0, blocked: 1, failed: 1 },
+  ]);
+  expect(overview.providerComparison[0].citationQuality).toBeUndefined();
+  expect(overview.recentRuns.map((run) => run.status)).toEqual([
+    "failed",
+    "blocked",
+  ]);
+  expect(overview.kpis).toMatchObject({ totalRuns: 2, runSuccessRate: 0 });
+});
+
+test("stale analysis is reclaimed and late results cannot overwrite a retry", async () => {
+  const t = convexTest(schema, modules);
+  await t.mutation(api.analytics.ensureProvidersSeeded, {});
+  const promptId = await t.mutation(api.analytics.createPrompt, {
+    promptText: "Which tools monitor mentions?",
+  });
+  const { runId } = await t.mutation(api.analytics.ingestPromptRun, {
+    promptId,
+    status: "success",
+    startedAt: Date.now(),
+    responseText: "OpenPeec monitors mentions.",
+  });
+  const first = await t.mutation(api.analytics.claimNextRunMentionAnalysis, {});
+  await t.run((ctx) =>
+    ctx.db.patch(first!.analysisId, { startedAt: Date.now() - 650_000 })
+  );
+  const claimed = await t.mutation(
+    api.analytics.claimNextRunMentionAnalysis,
+    {}
+  );
+  expect(claimed?.analysisId).toBe(first?.analysisId);
+  expect(
+    await t.mutation(api.analytics.completeRunMentionAnalysis, {
+      analysisId: first!.analysisId,
+      startedAt: first!.startedAt - 650_000,
+      status: "failed",
+    })
+  ).toMatchObject({ ignored: true });
+  await t.mutation(api.analytics.completeRunMentionAnalysis, {
+    analysisId: claimed!.analysisId,
+    startedAt: claimed!.startedAt,
+    status: "failed",
+  });
+  const newId = await t.mutation(api.analytics.retryRunMentionAnalysis, {
+    runId,
+  });
+  expect(newId).not.toBe(first!.analysisId);
+  expect(
+    await t.mutation(api.analytics.retryRunMentionAnalysis, { runId })
+  ).toBe(newId);
+  const retry = await t.mutation(api.analytics.claimNextRunMentionAnalysis, {});
+  expect(retry!.run.responseText).toBe("OpenPeec monitors mentions.");
+  await t.mutation(api.analytics.completeRunMentionAnalysis, {
+    analysisId: newId,
+    status: "success",
+    mentions: [{ name: "OpenPeec" }, { name: "OpenPeec" }],
+  });
+  await t.mutation(api.analytics.completeRunMentionAnalysis, {
+    analysisId: newId,
+    status: "failed",
+  });
+  const detail = await t.query(api.analytics.getPromptRun, { id: runId });
+  expect(detail.mentionAnalysis?.status).toBe("success");
+  expect(detail.mentions).toHaveLength(1);
+  expect((await t.query(api.analytics.getOverview, {})).kpis.totalRuns).toBe(1);
 });
 
 test("successful runs queue Codex mention analysis and merge enriched mentions", async () => {

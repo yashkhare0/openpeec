@@ -22,7 +22,7 @@ Replace `demoe` with a slug from `entities`. These commands only read state. Use
 Prerequisites:
 
 - Docker Desktop with Compose v2
-- A host Codex login if you want prompt generation through the Compose stack:
+- A host Codex login for prompt generation and answer analysis through Compose:
   run `codex` once so `~/.codex/auth.json` exists
 
 Then run:
@@ -38,7 +38,7 @@ The full Compose stack starts:
 - Local Convex API: http://localhost:3212
 - Local Convex site: http://localhost:3213
 - Codex bridge: http://localhost:8081
-- Camoufox queue worker and prompt-generation worker
+- Camoufox queue worker, prompt generation and answer analysis
 
 The app is intentionally wired so the containerized prompt-generation worker
 uses the containerized Codex bridge. Host `AI_BASE_URL` values do not leak into
@@ -56,7 +56,11 @@ pnpm dev
 Useful scripts:
 
 - `pnpm doctor` checks Node, pnpm, Docker Compose, Compose config, and Codex auth.
-- `pnpm dev` runs local Convex, Vite, the queue worker, and prompt generation.
+- `pnpm dev` runs local Convex, Vite, the queue worker, prompt generation and
+  answer analysis. It starts the local Codex bridge if needed.
+- If an answer is missing analysis, open it in Responses to check the status
+  or retry analysis without sending the prompt to the provider again.
+  Use the reporting period in Overview to include older runs.
 - `pnpm docker:dev` is the package-script alias for `docker compose up --build`.
 - `pnpm check:local` runs format, typecheck, lint, and Vitest.
 - `pnpm check:ci` adds the static Playwright e2e smoke suite.
@@ -68,8 +72,11 @@ Copy `.env.example` only when you need overrides. Defaults are local-first:
 
 - `VITE_CONVEX_URL=http://127.0.0.1:3210` for non-Docker dev.
 - Compose sets `VITE_CONVEX_URL=http://backend:3212` inside containers.
-- `CODEX_BRIDGE_MODEL` and `CODEX_BRIDGE_REASONING` control prompt generation.
+- `CODEX_BRIDGE_MODEL` and `CODEX_BRIDGE_REASONING` override model defaults
+  for generation and analysis. Leave the model unset for automatic selection.
 - `PEEC_RUN_INGEST_KEY` can require signed runner ingestion.
+- `OPENPEEC_PROXY_URL` configures an optional HTTP proxy for Camoufox and
+  Chromium runs. See [proxy setup and recovery](runner/README.md#browser-proxies).
 - `E2E_FRONTEND_PORT` can move Playwright smoke tests off port `5999` when a
   local Compose stack is already running.
 

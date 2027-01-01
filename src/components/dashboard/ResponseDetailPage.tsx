@@ -1,10 +1,5 @@
 import { useEffect, useRef } from "react";
-import {
-  ArrowUpRightIcon,
-  RefreshCcwIcon,
-  Trash2Icon,
-  XCircleIcon,
-} from "lucide-react";
+import { ArrowUpRightIcon, Trash2Icon, XCircleIcon } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -21,6 +16,8 @@ import { statusTone as toneClass, type StatusTone } from "@/lib/statusTone";
 import { Eyebrow } from "@/components/ui/eyebrow";
 import { clickableTableRowClassName } from "./components/InfoTooltip";
 import { InlineEmpty } from "./components/EmptyState";
+import { RetryButton } from "./components/RetryButton";
+import { needsRetry, runIssue } from "./run-issues";
 import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import {
   DashboardCardSkeleton,
@@ -180,6 +177,7 @@ export function ResponseDetailPage({
   runDetail,
   onOpenPrompt,
   onRetryRun,
+  onAnalyze,
   onCancelRun,
   onDeleteRun,
 }: {
@@ -203,6 +201,8 @@ export function ResponseDetailPage({
           responseSummary?: string;
           sourceCount?: number;
           citationQualityScore?: number;
+          averageCitationPosition?: number;
+          visibilityScore?: number;
           deeplinkUsed?: string;
           evidencePath?: string;
           output?: string;
@@ -211,6 +211,11 @@ export function ResponseDetailPage({
         prompt?: {
           excerpt: string;
           promptText: string;
+        } | null;
+        mentionAnalysis?: {
+          status: "queued" | "running" | "success" | "failed";
+          model?: string;
+          warnings?: string[];
         } | null;
         mentions?: Array<{
           entityId?: Id<"trackedEntities">;
@@ -221,6 +226,9 @@ export function ResponseDetailPage({
           citationCount: number;
           ownedCitationCount: number;
           matchedTerms: string[];
+          sentiment?: string;
+          confidence?: number;
+          evidence?: string;
         }>;
         citations: Array<{
           domain: string;
@@ -240,6 +248,7 @@ export function ResponseDetailPage({
     | undefined;
   onOpenPrompt?: () => void;
   onRetryRun?: (runId: Id<"promptRuns">) => void | Promise<void>;
+  onAnalyze?: (runId: Id<"promptRuns">) => Promise<void>;
   onCancelRun?: (runId: Id<"promptRuns">) => void | Promise<void>;
   onDeleteRun?: (runId: Id<"promptRuns">) => void | Promise<void>;
 }) {
@@ -310,7 +319,9 @@ export function ResponseDetailPage({
 
   const runStatus = runDetail.run.status.toLowerCase();
   const isSuccessfulRun = runStatus === "success";
-  const isRetryable = runStatus === "failed" || runStatus === "blocked";
+  const analysis = runDetail.mentionAnalysis;
+  const isRetryable = needsRetry(runDetail.run);
+  const issue = runIssue(runDetail.run);
   const isQueuedRun = runStatus === "queued";
   const isCancelable = runStatus === "queued" || runStatus === "running";
   const runSummaryLabel = isSuccessfulRun ? "Response Summary" : "Run Summary";
@@ -331,12 +342,6 @@ export function ResponseDetailPage({
     (isRetryable && Boolean(onRetryRun)) ||
     (isCancelable && Boolean(onCancelRun)) ||
     (isQueuedRun && Boolean(onDeleteRun));
-  const noCitationMessage =
-    runStatus === "blocked"
-      ? "This run was blocked before ChatGPT produced a valid response, so no citations were recorded."
-      : runStatus === "failed"
-        ? "This run failed before a valid response could be analyzed, so no citations were recorded."
-        : "No citations were captured for this response.";
 
   return (
     <div className="py-4 md:py-6">
@@ -369,16 +374,10 @@ export function ResponseDetailPage({
                 </Button>
               ) : null}
               {isRetryable && onRetryRun ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    void onRetryRun(runDetail.run._id);
-                  }}
-                >
-                  <RefreshCcwIcon data-icon="inline-start" />
-                  Retry run
-                </Button>
+                <RetryButton
+                  label="Retry run"
+                  onRetry={() => onRetryRun(runDetail.run._id)}
+                />
               ) : null}
               {isCancelable && onCancelRun ? (
                 <Button
@@ -409,12 +408,20 @@ export function ResponseDetailPage({
           ) : null}
         </header>
 
-        <dl className="grid gap-x-6 gap-y-3 border-y py-4 sm:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-y py-4 sm:grid-cols-3 xl:grid-cols-6">
           <Metric label="Sources" value={runDetail.run.sourceCount ?? 0} />
           <Metric label="Citations" value={runDetail.citations.length} />
           <Metric
             label="Citation score"
             value={formatScore(runDetail.run.citationQualityScore)}
+          />
+          <Metric
+            label="Avg. citation position"
+            value={runDetail.run.averageCitationPosition ?? "—"}
+          />
+          <Metric
+            label="Answer depth"
+            value={formatScore(runDetail.run.visibilityScore)}
           />
           <Metric
             label="Runtime"
@@ -433,10 +440,24 @@ export function ResponseDetailPage({
           </section>
         ) : null}
 
-        {responseText ? (
-          <section className="rounded-lg border p-4">
+        {responseText || isRetryable ? (
+          <section className="space-y-2 rounded-lg border p-4">
             <SectionLabel>{runSummaryLabel}</SectionLabel>
-            <MarkdownContent content={responseText} />
+            {isRetryable ? (
+              <>
+                <p className="text-sm break-words">
+                  {runDetail.run.responseSummary?.trim() ||
+                    responseText ||
+                    issue?.label ||
+                    "No response was captured."}
+                </p>
+                {issue ? (
+                  <p className="text-muted-foreground text-sm">{issue.hint}</p>
+                ) : null}
+              </>
+            ) : responseText ? (
+              <MarkdownContent content={responseText} />
+            ) : null}
           </section>
         ) : null}
 
@@ -507,40 +528,84 @@ export function ResponseDetailPage({
             </div>
           </section>
         ) : isSuccessfulRun ? (
-          <p className="text-muted-foreground text-sm">{noCitationMessage}</p>
+          <p className="text-muted-foreground text-sm">
+            No citations were captured for this response.
+          </p>
         ) : null}
 
-        {runDetail.mentions?.length ? (
+        {isSuccessfulRun &&
+        (runDetail.run.responseText?.trim() || runDetail.mentions?.length) ? (
           <section className="flex flex-col gap-3">
-            <h2 className="text-base font-semibold">Entity Mentions</h2>
-            <div className="divide-border divide-y rounded-lg border">
-              {runDetail.mentions.map((mention) => (
-                <div
-                  key={String(mention.entityId ?? mention.slug)}
-                  className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div>
-                    <p className="font-medium">{mention.name}</p>
-                    <p className="text-muted-foreground text-xs">
-                      {titleCase(mention.kind)}
-                    </p>
-                    {mention.matchedTerms.length ? (
-                      <p className="text-muted-foreground mt-2 text-xs">
-                        Terms: {mention.matchedTerms.join(", ")}
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <Badge variant="outline">
-                      {mention.mentionCount} mentions
-                    </Badge>
-                    <Badge variant="outline">
-                      {mention.citationCount} citations
-                    </Badge>
-                  </div>
-                </div>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold">Entity Mentions</h2>
+              {onAnalyze &&
+                runDetail.run.responseText?.trim() &&
+                (!analysis || analysis.status === "failed") && (
+                  <RetryButton
+                    label={analysis ? "Retry analysis" : "Analyze answer"}
+                    onRetry={() => onAnalyze(runDetail.run._id)}
+                  />
+                )}
             </div>
+            <p role="status" className="text-muted-foreground text-sm">
+              {analysis?.status === "queued"
+                ? "Analysis queued. Waiting for the analysis worker."
+                : analysis?.status === "running"
+                  ? "Analyzing the saved answer…"
+                  : analysis?.status === "failed"
+                    ? "Analysis failed. Retry using the saved answer without running the prompt again."
+                    : analysis?.status === "success"
+                      ? runDetail.mentions?.length
+                        ? "Analysis complete."
+                        : "Analysis complete. No entities were identified."
+                      : "This answer hasn’t been analyzed yet."}
+            </p>
+            {analysis?.warnings?.map((warning, index) => (
+              <p key={index} className="text-warning text-sm">
+                {warning}
+              </p>
+            ))}
+            {runDetail.mentions?.length ? (
+              <div className="divide-border divide-y rounded-lg border">
+                {runDetail.mentions.map((mention) => (
+                  <div
+                    key={String(mention.entityId ?? mention.slug)}
+                    className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div>
+                      <p className="font-medium">{mention.name}</p>
+                      <p className="text-muted-foreground text-xs">
+                        {titleCase(mention.kind)}
+                        {mention.sentiment &&
+                          ` · ${titleCase(mention.sentiment)}`}
+                        {mention.confidence !== undefined &&
+                          ` · ${Math.round(mention.confidence * 100)}% model confidence`}
+                      </p>
+                      {mention.evidence && (
+                        <blockquote className="mt-2 text-sm wrap-anywhere">
+                          {mention.evidence}
+                        </blockquote>
+                      )}
+                      {mention.matchedTerms.length ? (
+                        <p className="text-muted-foreground mt-2 text-xs">
+                          Terms: {mention.matchedTerms.join(", ")}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Badge variant="outline">
+                        {mention.mentionCount}{" "}
+                        {mention.mentionCount === 1 ? "mention" : "mentions"}
+                      </Badge>
+                      <Badge variant="outline">
+                        {mention.citationCount}{" "}
+                        {mention.citationCount === 1 ? "citation" : "citations"}
+                      </Badge>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </section>
         ) : null}
 

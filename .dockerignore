@@ -1,4 +1,11 @@
 .git
+.env
+.env.local
+.convex
+.codex-temp
+.claude
+runner/.venv-camoufox
+runner/.venv-nodriver
 node_modules
 dist
 coverage
@@ -6,6 +13,6 @@ test-results
 playwright-report
 runner/artifacts
 runner/profiles
-runner/*.storage-state.json
+runner/*.storage-state.json*
 runner/last-run*.json
 .DS_Store

@@ -127,7 +127,15 @@ describe("EntityDetailPage", () => {
 
     render(
       <EntityDetailPage
-        entity={{ ...entity, promptCount: 1 }}
+        entity={{
+          ...entity,
+          promptCount: 1,
+          responseCount: 10,
+          averageVisibility: 75,
+          mentionedResponseCount: 2,
+          ownedCitationCount: 0,
+          aliases: ["getdrio", "getdrio.com"],
+        }}
         mentions={[]}
         prompts={[prompt]}
         onOpenPrompt={onOpenPrompt}
@@ -137,7 +145,16 @@ describe("EntityDetailPage", () => {
     expect(screen.getAllByText("Prompts").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Active").length).toBeGreaterThan(0);
     expect(screen.getByText("1 / 1")).toBeTruthy();
-    expect(screen.getByText("Low visibility")).toBeTruthy();
+    expect(screen.getByText("Low answer depth")).toBeTruthy();
+    expect(
+      screen.getByText("Responses mentioning this entity").parentElement
+        ?.textContent
+    ).toContain("2");
+    expect(
+      screen.getByText("Owned citations").parentElement?.textContent
+    ).toContain("0");
+    expect(screen.getByText("getdrio, getdrio.com")).toBeTruthy();
+    expect(screen.queryByText("Visibility")).toBeNull();
     expect(
       screen.getAllByText("Best AI visibility tools for mid-market teams")
         .length

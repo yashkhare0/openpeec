@@ -19,24 +19,14 @@
  */
 async function clickFirstVisible(frame, selectors, options = {}) {
   const clickTimeoutMs = options.clickTimeoutMs ?? 2500;
-  for (const selector of selectors) {
-    const target = frame.locator(selector).first();
-    const exists = await target.count().catch(() => 0);
-    if (!exists) {
-      continue;
-    }
-    const visible = await target.isVisible().catch(() => false);
-    if (!visible) {
-      continue;
-    }
-    try {
-      await target.click({ timeout: clickTimeoutMs });
-      return true;
-    } catch {
-      // try next selector
-    }
-  }
-  return false;
+  // Match each priority group in one browser call. A per-locale round trip
+  // on every poll can consume the whole provider timeout on remote browsers.
+  const target = frame
+    .locator(selectors.map((s) => s + ":visible").join(", "))
+    .first();
+  if (!(await target.isVisible())) return false;
+  await target.click({ timeout: clickTimeoutMs });
+  return true;
 }
 
 /**
@@ -141,16 +131,18 @@ const INTERSTITIAL_SELECTOR_GROUPS = [
     selectors: [
       "button:has-text('Reject non-essential')",
       "button:has-text('Reject non-essential cookies')",
+      "#onetrust-reject-all-handler",
+      "[id*='cookie' i] button:has-text('Reject')",
+      "[class*='cookie' i] button:has-text('Reject')",
+    ],
+  },
+  {
+    name: "cookie-accept",
+    selectors: [
       "button:has-text('Accept all cookies')",
       "button:has-text('Accept cookies')",
-      "button:has-text('I agree')",
-      "button:has-text('Got it')",
-      "button:has-text('OK')",
-      "#onetrust-reject-all-handler",
       "#onetrust-accept-btn-handler",
-      "[id*='cookie' i] button:has-text('Reject')",
       "[id*='cookie' i] button:has-text('Accept')",
-      "[class*='cookie' i] button:has-text('Reject')",
       "[class*='cookie' i] button:has-text('Accept')",
     ],
   },

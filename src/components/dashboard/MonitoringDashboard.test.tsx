@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,6 +11,13 @@ const runsPageMock = vi.hoisted(() => vi.fn());
 const sourcesPageMock = vi.hoisted(() => vi.fn());
 const sourceDetailPageMock = vi.hoisted(() => vi.fn());
 const siteHeaderMock = vi.hoisted(() => vi.fn());
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  warning: vi.fn(),
+  error: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({ toast: toastMock }));
 const mutationFns = vi.hoisted(() => ({
   ensureProvidersSeeded: vi.fn().mockResolvedValue([]),
   createPrompt: vi.fn(),
@@ -59,6 +66,7 @@ vi.mock("../../../convex/_generated/api", () => ({
       triggerEntityPromptsNow: "triggerEntityPromptsNow",
       queueEntityPromptGeneration: "queueEntityPromptGeneration",
       retryPromptRun: "retryPromptRun",
+      retryRunMentionAnalysis: "retryRunMentionAnalysis",
       cancelPromptRun: "cancelPromptRun",
       deletePromptRun: "deletePromptRun",
       createTrackedEntity: "createTrackedEntity",
@@ -126,16 +134,7 @@ vi.mock("@/components/layout/SiteHeader", () => ({
     action?: ReactNode;
   }) => {
     siteHeaderMock(props);
-    return (
-      <div>
-        {props.onSearchValue ? (
-          <button onClick={() => props.onSearchValue?.("openpeec")}>
-            Set Search
-          </button>
-        ) : null}
-        {props.action}
-      </div>
-    );
+    return <div>{props.action}</div>;
   },
 }));
 
@@ -143,11 +142,15 @@ vi.mock("./PromptsPage", () => ({
   PromptsPage: (props: {
     rows: Array<{ excerpt: string }>;
     contextEntityId?: string | null;
+    onSearchValue: (value: string) => void;
   }) => {
     promptsPageMock(props);
     return (
       <div>
         Prompts Surface
+        <button onClick={() => props.onSearchValue("openpeec")}>
+          Set Search
+        </button>
         <div>{props.rows.map((row) => row.excerpt).join(",")}</div>
       </div>
     );
@@ -372,6 +375,7 @@ describe("MonitoringDashboard", () => {
     sourcesPageMock.mockReset();
     sourceDetailPageMock.mockReset();
     siteHeaderMock.mockReset();
+    Object.values(toastMock).forEach((fn) => fn.mockReset());
     Object.values(mutationFns).forEach((fn) => fn.mockClear());
 
     useMutationMock.mockImplementation((name: keyof typeof mutationFns) => {
@@ -437,7 +441,7 @@ describe("MonitoringDashboard", () => {
       })
     );
 
-    expect(siteHeaderMock).toHaveBeenCalledWith(
+    expect(promptsPageMock).toHaveBeenCalledWith(
       expect.objectContaining({
         searchValue: "",
       })
@@ -453,6 +457,31 @@ describe("MonitoringDashboard", () => {
     await waitFor(() => {
       expect(window.location.search).not.toContain("provider=");
     });
+  });
+
+  it("opens a linked response even when the URL omits its context", async () => {
+    const { MonitoringDashboard } = await import("./MonitoringDashboard");
+    window.history.replaceState({}, "", "/?page=responses&run=run_1");
+    render(<MonitoringDashboard />);
+    expect(useQueryMock).toHaveBeenCalledWith("getPromptRun", { id: "run_1" });
+    expect(window.location.search).toContain("context=responses");
+  });
+
+  it("loads the requested reporting period for the overview and sources", async () => {
+    const { MonitoringDashboard } = await import("./MonitoringDashboard");
+    window.history.replaceState({}, "", "/?days=365");
+    render(<MonitoringDashboard />);
+    expect(useQueryMock).toHaveBeenCalledWith("getOverview", {
+      rangeDays: 365,
+    });
+    expect(useQueryMock).toHaveBeenCalledWith("listSources", {
+      rangeDays: 365,
+      limit: 8,
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Reporting period" }).textContent
+    ).toContain("365");
+    expect(window.location.search).toContain("days=365");
   });
 
   it("strips removed global filter params from URL state", async () => {
@@ -480,7 +509,7 @@ describe("MonitoringDashboard", () => {
     ).toBe(true);
   });
 
-  it("routes prompt search through the header", async () => {
+  it("syncs the prompt toolbar search with the URL", async () => {
     const user = userEvent.setup();
     const { MonitoringDashboard } = await import("./MonitoringDashboard");
 
@@ -492,6 +521,9 @@ describe("MonitoringDashboard", () => {
       expect(window.location.search).toContain("search=openpeec");
     });
     expect(siteHeaderMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ onSearchValue: undefined })
+    );
+    expect(promptsPageMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
         searchValue: "openpeec",
       })
@@ -591,6 +623,44 @@ describe("MonitoringDashboard", () => {
     );
 
     expect(window.location.search).toContain("status=blocked");
+  });
+
+  it("reports partial retries and links directly to the new attempt", async () => {
+    const { MonitoringDashboard } = await import("./MonitoringDashboard");
+    window.history.replaceState({}, "", "/?page=runs&status=blocked");
+    mutationFns.retryPromptRun
+      .mockResolvedValueOnce({ runId: "retry_1" })
+      .mockRejectedValueOnce(new Error("Prompt not found"));
+    render(<MonitoringDashboard />);
+
+    await runsPageMock.mock.lastCall?.[0].onRetryRuns(["run_1", "run_2"]);
+
+    expect(toastMock.warning).toHaveBeenCalledWith(
+      "1 of 2 retries queued.",
+      expect.objectContaining({ description: "Prompt not found" })
+    );
+    expect(toastMock.success).not.toHaveBeenCalled();
+    act(() => {
+      toastMock.warning.mock.lastCall?.[1].action.onClick();
+    });
+    expect(window.location.search).toContain("run=retry_1");
+    expect(await screen.findByText("Response Detail Surface")).toBeTruthy();
+  });
+
+  it("surfaces a rejected retry without claiming it was queued", async () => {
+    const { MonitoringDashboard } = await import("./MonitoringDashboard");
+    window.history.replaceState({}, "", "/?page=runs");
+    mutationFns.retryPromptRun.mockRejectedValueOnce(
+      new Error("Prompt not found")
+    );
+    render(<MonitoringDashboard />);
+
+    await runsPageMock.mock.lastCall?.[0].onRetryRuns(["run_1"]);
+
+    expect(toastMock.error).toHaveBeenCalledWith("Couldn’t queue the retry.", {
+      description: "Prompt not found",
+    });
+    expect(toastMock.success).not.toHaveBeenCalled();
   });
 
   it("does not query prompt analysis while showing a prompt run detail", async () => {

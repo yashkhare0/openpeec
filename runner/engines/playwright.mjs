@@ -33,7 +33,12 @@ export async function launchPlaywrightBrowserContext({
     channel: browserOptions.channel ?? undefined,
     headless: headed ? false : browserOptions.headless,
   });
-  const context = await browser.newContext(contextOptions);
+  const context = await browser
+    .newContext(contextOptions)
+    .catch(async (error) => {
+      await browser.close().catch(() => {});
+      throw error;
+    });
   return {
     browser,
     context,

@@ -21,6 +21,12 @@ node AEO show LABEL RUN_ID
 
 ## Refresh only when needed
 
+For new questions, start with `node ROOT/scripts/openpeec.mjs --guide` or `openpeec_guide` over MCP. Preview `landscape DOMAIN --buyer "a founder" --task "record a demo" --constraint "I have one hour"`. Use the actual audience and task. Start with how-to questions and first-person scenarios. Include situations where a manual solution would be useful. Remove near duplicates, implausible constraints, names and URLs. Keep branded checks opt-in and separate. Review before replacing a plan with `plan DOMAIN --profile FILE`. Reuse the original prompts for matched follow-ups.
+
+For a complete product audit, use `node ROOT/scripts/openpeec.mjs` with the checkout root from `list`. Start with `campaigns`, then `workspace DOMAIN` or `audit DOMAIN --snapshot LABEL --brand NAME --category TEXT --task TEXT`. Check the correct brand and domain before importing. New domain audits without snapshots read public web pages unless given `--offline`.
+
+Use `competitors DOMAIN`, `opportunities DOMAIN` and `evidence DOMAIN --id RUN_ID`. Verify provisional English picks and mistaken identity before using `review`. Export a private report with `brief DOMAIN` and offline drafts with `fixes DOMAIN --draft`. Ask before sending evidence through the configured AI bridge with `--write`. Review the [CLI contract](../../docs/agents.md) for controlled experiments, manual answer imports, approved sampling with `measure`, and recurring schedules. Never enable a schedule from an audit request alone.
+
 Use the checkout root from `list` for CLI and pnpm commands. Check for an inherited `VITE_CONVEX_URL` from the caller's project. The exporter requires it unset so OpenPeec reads its own configuration. Never print secrets.
 
 - If no suitable snapshot exists, reuse a running backend. For historical reads alone start `pnpm dev:backend` in the OpenPeec checkout if needed. No web server or workers are required. Check `pnpm -s openpeec status`, `entities`, `prompts ENTITY`. An offline analysis bridge is fine for recorded evidence.

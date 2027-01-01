@@ -28,6 +28,7 @@ interface CodexModelCacheFile {
 
 const DEFAULT_CODEX_BRIDGE_MODEL = "gpt-5.5";
 const PREFERRED_CODEX_BRIDGE_MODELS = [
+  "gpt-5.6-luna",
   "gpt-5.5",
   "gpt-5.4",
   "gpt-5.3-codex",
@@ -80,7 +81,8 @@ function readInstalledCodexModels(codexHome: string): string[] {
           (model) =>
             Boolean(model.slug) &&
             model.supported_in_api !== false &&
-            model.visibility !== "hidden"
+            model.visibility !== "hidden" &&
+            model.visibility !== "hide"
         )
         .sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0))
         .map((model) => model.slug as string) ?? []
@@ -94,17 +96,15 @@ function resolveDefaultBridgeModel(codexHome: string): string {
   const configuredModel = readCodexConfigModel(codexHome);
   const installedModels = readInstalledCodexModels(codexHome);
 
-  if (
-    configuredModel &&
-    (installedModels.length === 0 || installedModels.includes(configuredModel))
-  ) {
-    return configuredModel;
-  }
-
+  // The desktop and CLI share a cache, but a desktop-only model can be
+  // rejected by codex exec. Prefer a listed CLI model unless explicitly pinned.
   return (
     PREFERRED_CODEX_BRIDGE_MODELS.find((model) =>
       installedModels.includes(model)
     ) ??
+    (configuredModel && installedModels.includes(configuredModel)
+      ? configuredModel
+      : undefined) ??
     installedModels[0] ??
     configuredModel ??
     DEFAULT_CODEX_BRIDGE_MODEL

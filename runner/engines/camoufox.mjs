@@ -27,9 +27,38 @@ const CAMOUFOX_OPTION_ALIASES = {
   webglConfig: "webgl_config",
 };
 
-function sleep(ms) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+async function stopServer(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null)
+    return;
+  // On Windows SIGTERM kills only the Python launcher. Its Playwright
+  // server and browsers keep running and hold the worker's pipes open.
+  if (process.platform === "win32") {
+    const kill = spawn(
+      "taskkill.exe",
+      ["/PID", String(child.pid), "/T", "/F"],
+      {
+        windowsHide: true,
+        stdio: "ignore",
+        timeout: 5000,
+      }
+    );
+    const code = await new Promise((resolve) => {
+      kill.once("error", () => resolve(-1));
+      kill.once("exit", resolve);
+    });
+    if (code === 0 || child.exitCode !== null) return;
+    console.warn("[camoufox] Could not stop the browser process tree.");
+  }
+  await new Promise((resolve) => {
+    const timeout = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolve();
+    }, 3000);
+    child.once("exit", () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+    child.kill("SIGTERM");
   });
 }
 
@@ -110,13 +139,13 @@ export function resolveCamoufoxPython(browserOptions = {}) {
   );
 }
 
-function collectProcessOutput(child, timeoutMs = 15000) {
+function collectProcessOutput(child, timeoutMs = 60000) {
   return new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
     const timeout = setTimeout(() => {
       child.kill("SIGTERM");
-      reject(new Error(`Process timed out after ${timeoutMs}ms`));
+      reject(new Error(`Local Camoufox check timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
     child.stdout?.on("data", (chunk) => {
@@ -136,8 +165,25 @@ function collectProcessOutput(child, timeoutMs = 15000) {
   });
 }
 
+// The worker and each job verify the same installation. Cache only the
+// binary check. Session material and provider access are checked per job.
+let binaryCheck;
 export async function getCamoufoxPreflight(browserOptions = {}) {
   const python = resolveCamoufoxPython(browserOptions);
+  if (binaryCheck?.python === python && binaryCheck.expires > Date.now())
+    return binaryCheck.promise;
+  const entry = {
+    python,
+    expires: Date.now() + 120000,
+    promise: checkBinary(python),
+  };
+  binaryCheck = entry;
+  const result = await entry.promise;
+  if (!result.ok && binaryCheck === entry) binaryCheck = undefined;
+  return result;
+}
+
+async function checkBinary(python) {
   const child = spawn(python, [CAMOUFOX_SERVER_SCRIPT, "--check"], {
     env: process.env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -154,7 +200,7 @@ export async function getCamoufoxPreflight(browserOptions = {}) {
     }
     return {
       ok: false,
-      status: "blocked",
+      status: "failed",
       reason:
         result.stderr.trim() ||
         result.stdout.trim() ||
@@ -163,7 +209,7 @@ export async function getCamoufoxPreflight(browserOptions = {}) {
   } catch (error) {
     return {
       ok: false,
-      status: "blocked",
+      status: "failed",
       reason:
         error instanceof Error ? error.message : "Camoufox preflight failed.",
     };
@@ -198,15 +244,16 @@ async function startCamoufoxServer(browserOptions = {}, headed = false) {
         return;
       }
       settled = true;
-      child.kill("SIGTERM");
+      void stopServer(child);
       reject(
         new Error(
           `Timed out waiting for Camoufox websocket endpoint. ${stderr || output}`.trim()
         )
       );
-    }, browserOptions.camoufox?.startupTimeoutMs ?? 60000);
+    }, browserOptions.camoufox?.startupTimeoutMs ?? 120000);
 
     child.stdout?.on("data", (chunk) => {
+      if (settled) return;
       output += chunk.toString();
       const match = output.match(/ws:\/\/[^\s\x1b]+/);
       if (!match || settled) {
@@ -217,7 +264,7 @@ async function startCamoufoxServer(browserOptions = {}, headed = false) {
       resolve(match[0]);
     });
     child.stderr?.on("data", (chunk) => {
-      stderr += chunk.toString();
+      if (!settled) stderr += chunk.toString();
     });
     child.on("error", (error) => {
       if (settled) {
@@ -244,20 +291,7 @@ async function startCamoufoxServer(browserOptions = {}, headed = false) {
   const wsEndpoint = await ready;
   return {
     wsEndpoint,
-    async close() {
-      if (child.killed || child.exitCode !== null) {
-        return;
-      }
-      child.kill("SIGTERM");
-      await Promise.race([
-        new Promise((resolve) => child.once("exit", resolve)),
-        sleep(3000).then(() => {
-          if (!child.killed && child.exitCode === null) {
-            child.kill("SIGKILL");
-          }
-        }),
-      ]);
-    },
+    close: () => stopServer(child),
   };
 }
 
@@ -276,7 +310,7 @@ export async function launchCamoufoxBrowserContext({
   const server = await startCamoufoxServer(browserOptions, headed);
   let browser = null;
   try {
-    browser = await firefox.connect(server.wsEndpoint);
+    browser = await firefox.connect(server.wsEndpoint, { timeout: 30_000 });
     const context = await browser.newContext(contextOptions);
     return {
       browser,

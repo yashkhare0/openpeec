@@ -32,6 +32,55 @@ function findAnswerParagraph(content: string) {
 }
 
 describe("RunGroupDetailPage", () => {
+  it("excludes failure messages from similarity and offers a targeted retry", async () => {
+    const user = userEvent.setup();
+    const onRetryRuns = vi.fn().mockResolvedValue(undefined);
+    const promptId = "prompt_1" as Id<"prompts">;
+    const run = {
+      _id: "run_ok" as Id<"promptRuns">,
+      providerName: "OpenAI",
+      providerSlug: "openai",
+      providerUrl: "https://chatgpt.com",
+      status: "success",
+      startedAt: Date.now(),
+      responseSummary: "A captured answer.",
+      citations: [],
+      mentions: [],
+    };
+    renderRunGroupDetail(
+      {
+        group: {
+          id: "group_1",
+          promptId,
+          promptExcerpt: "Test",
+          queuedAt: Date.now(),
+          startedAt: Date.now(),
+          status: "failed",
+          providerCount: 2,
+          sourceCount: 0,
+          citationCount: 0,
+        },
+        prompt: { _id: promptId, excerpt: "Test", promptText: "Test" },
+        runs: [
+          run,
+          {
+            ...run,
+            _id: "run_failed" as Id<"promptRuns">,
+            providerName: "Mistral",
+            status: "failed",
+            responseSummary: "Proxy configuration error",
+          },
+        ],
+      },
+      { onRetryRuns }
+    );
+    expect(screen.getByText("Needs 2 responses")).toBeTruthy();
+    expect(screen.getByText("1 of 2")).toBeTruthy();
+    expect(screen.getByText(/check the runner’s proxy settings/i)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Retry Mistral" }));
+    expect(onRetryRuns).toHaveBeenCalledWith(["run_failed"]);
+  });
+
   it("expands long provider answers in place", async () => {
     const user = userEvent.setup();
     const longAnswer = Array.from(

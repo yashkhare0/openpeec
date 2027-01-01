@@ -9,7 +9,7 @@ import {
   launchRunnerBrowserContext,
   normalizeBrowserEngine,
 } from "./browser-engine.mjs";
-import { warmUpSession } from "./session-warmup.mjs";
+import { saveStorageState } from "./session-state.mjs";
 import { dismissInterstitials } from "./interstitial-handler.mjs";
 
 const DEFAULT_PLAYWRIGHT_STORAGE_STATE_PATH =
@@ -89,14 +89,27 @@ export async function openCaptureSession(options = {}) {
   if (profileDir) {
     await fs.mkdir(profileDir, { recursive: true });
   }
+  const contextOptions = {};
+  if (engine === CAMOUFOX_ENGINE) {
+    try {
+      const state = JSON.parse(await fs.readFile(outputPath, "utf8"));
+      if (Array.isArray(state.cookies) && Array.isArray(state.origins)) {
+        contextOptions.storageState = state;
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        console.warn("Session unreadable. Starting a new session.");
+    }
+  }
   const browserSession = await launchRunnerBrowserContext({
+    targetUrl: options.url ?? "https://chatgpt.com/",
     browserOptions: {
       engine,
       channel: options.browser ?? "chrome",
       headless: false,
       camoufox: options.camoufox ?? {},
     },
-    contextOptions: {},
+    contextOptions,
     persistentProfileDir: profileDir,
     headed: true,
   });
@@ -104,12 +117,16 @@ export async function openCaptureSession(options = {}) {
   const page =
     context.pages().find((existingPage) => !existingPage.isClosed()) ??
     (await context.newPage());
-  await warmUpSession(page);
-  await page.goto(options.url ?? "https://chatgpt.com/", {
-    waitUntil: "domcontentloaded",
-    timeout: 45000,
-  });
-  await dismissCookieBanner(page);
+  try {
+    await page.goto(options.url ?? "https://chatgpt.com/", {
+      waitUntil: "domcontentloaded",
+      timeout: 45000,
+    });
+    await dismissCookieBanner(page);
+  } catch (error) {
+    await browserSession.close().catch(() => {});
+    throw error;
+  }
 
   return {
     context,
@@ -118,8 +135,7 @@ export async function openCaptureSession(options = {}) {
     outputPath,
     profileDir,
     async save() {
-      await fs.mkdir(path.dirname(outputPath), { recursive: true });
-      await context.storageState({ path: outputPath });
+      await saveStorageState(context, outputPath);
       return {
         outputPath,
         profileDir,

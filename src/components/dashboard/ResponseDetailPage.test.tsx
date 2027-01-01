@@ -113,6 +113,77 @@ const queuedRunDetail = {
 };
 
 describe("ResponseDetailPage", () => {
+  it("retries analysis independently of the provider run", async () => {
+    const user = userEvent.setup();
+    const onAnalyze = vi.fn().mockResolvedValue(undefined);
+    const onRetryRun = vi.fn();
+    renderResponseDetail(
+      <ResponseDetailPage
+        runDetail={{
+          ...successfulRunDetail,
+          mentionAnalysis: { status: "failed" },
+        }}
+        onAnalyze={onAnalyze}
+        onRetryRun={onRetryRun}
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Retry analysis" }));
+    expect(onAnalyze).toHaveBeenCalledWith("run_2");
+    expect(onRetryRun).not.toHaveBeenCalled();
+  });
+
+  it("shows analysis evidence, sentiment and confidence", () => {
+    renderResponseDetail(
+      <ResponseDetailPage
+        runDetail={{
+          ...successfulRunDetail,
+          mentionAnalysis: { status: "success" },
+          mentions: [
+            {
+              name: "OpenPeec",
+              slug: "openpeec",
+              kind: "brand",
+              mentionCount: 1,
+              matchedTerms: ["OpenPeec"],
+              citationCount: 1,
+              ownedCitationCount: 1,
+              confidence: 0.91,
+              sentiment: "positive",
+              evidence: "OpenPeec is effective.",
+            },
+          ],
+        }}
+      />
+    );
+    expect(screen.getByText(/Positive.*91% model confidence/)).toBeTruthy();
+    expect(screen.getByText("OpenPeec is effective.")).toBeTruthy();
+  });
+
+  it("explains proxy failures and prevents repeated clicks while queuing a retry", async () => {
+    const user = userEvent.setup();
+    const onRetryRun = vi.fn(() => new Promise<void>(() => {}));
+    renderResponseDetail(
+      <ResponseDetailPage
+        runDetail={{
+          ...blockedRunDetail,
+          run: {
+            ...blockedRunDetail.run,
+            status: "failed",
+            responseSummary: "Proxy connection failed",
+          },
+        }}
+        onRetryRun={onRetryRun}
+      />
+    );
+    expect(
+      screen.getByText(/check that the runner can reach the proxy/i)
+    ).toBeTruthy();
+    const retry = screen.getByRole("button", { name: "Retry run" });
+    await user.dblClick(retry);
+    expect(onRetryRun).toHaveBeenCalledOnce();
+    expect(retry.hasAttribute("disabled")).toBe(true);
+  });
+
   it("keeps blocked provider runs focused on status, summary, and evidence", () => {
     renderResponseDetail(
       <ResponseDetailPage

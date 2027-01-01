@@ -21,7 +21,8 @@ function convexDeploymentUrl() {
 }
 
 function fixtureProviderUrl() {
-  return "http://127.0.0.1:5999/nodriver-fixture.html";
+  const port = process.env.E2E_FRONTEND_PORT?.trim() || "5999";
+  return `http://127.0.0.1:${port}/nodriver-fixture.html`;
 }
 
 async function runQueueWorkerOnce() {
@@ -57,9 +58,8 @@ async function main() {
   await client.mutation(api.analytics.ensureProvidersSeeded, {});
   const providers = await client.query(api.analytics.listProviders, {});
   const openai = providers.find((p) => p.slug === "openai");
-  const google = providers.find((p) => p.slug === "google-ai-mode");
-  if (!openai || !google) {
-    throw new Error("Expected OpenAI and Google AI Mode providers after seed.");
+  if (!openai) {
+    throw new Error("Expected OpenAI provider after seed.");
   }
 
   const originalOpenaiUrl = openai.url;
@@ -67,11 +67,8 @@ async function main() {
   const originalOpenaiSubmitStrategy = openai.submitStrategy ?? "type";
 
   await client.mutation(api.analytics.updateProvider, {
-    id: google._id,
-    active: false,
-  });
-  await client.mutation(api.analytics.updateProvider, {
     id: openai._id,
+    active: true,
     url: fixtureProviderUrl(),
     sessionMode: "guest",
     submitStrategy: "type",
@@ -92,12 +89,22 @@ async function main() {
         promptIds: [promptId],
         label: "e2e-playwright-queue-fixture",
         browserEngine: "playwright",
+        providerSlugs: [openai.slug],
       }
     );
     if (queuedCount !== 1) {
       throw new Error(`Expected queuedCount 1, got ${queuedCount}`);
     }
 
+    const queued = await client.query(api.analytics.listPromptRuns, {
+      promptId,
+      limit: 1,
+    });
+    if (queued[0]?.providerUrl !== fixtureProviderUrl()) {
+      throw new Error(
+        "Fixture provider URL was not preserved. Refusing to start the worker."
+      );
+    }
     await runQueueWorkerOnce();
 
     const runs = await client.query(api.analytics.listPromptRuns, {
@@ -126,13 +133,10 @@ async function main() {
   } finally {
     await client.mutation(api.analytics.updateProvider, {
       id: openai._id,
+      active: openai.active,
       url: originalOpenaiUrl,
       sessionMode: originalOpenaiSessionMode,
       submitStrategy: originalOpenaiSubmitStrategy,
-    });
-    await client.mutation(api.analytics.updateProvider, {
-      id: google._id,
-      active: true,
     });
     if (promptId) {
       await client.mutation(api.analytics.deletePrompt, { id: promptId });

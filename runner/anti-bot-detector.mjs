@@ -237,6 +237,7 @@ export function detectAntiBotBlock({
   title,
   bodyText,
   url,
+  promptVisible = false,
 } = {}) {
   const htmlText = String(html ?? "");
   const titleText = normalizeText(title);
@@ -303,6 +304,11 @@ export function detectAntiBotBlock({
       };
     }
   }
+
+  // A working composer is content on a minimal chat page. Explicit access
+  // errors and challenge signals above still take precedence.
+  if (promptVisible)
+    return { blocked: false, reason: null, confidence: "none" };
 
   if (status === 200 && htmlText.trim().length < EMPTY_CONTENT_THRESHOLD) {
     return {

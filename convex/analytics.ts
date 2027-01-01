@@ -657,6 +657,7 @@ async function collectRunsSince(
   return await ctx.db
     .query("promptRuns")
     .withIndex("startedAt", (q) => q.gte("startedAt", rangeStart))
+    .order("desc")
     .collect();
 }
 
@@ -1348,6 +1349,60 @@ function buildRunEntityMentionMap(
     }
   }
   return map;
+}
+
+function rankMentions(
+  runs: PromptRunDoc[],
+  mentionsByRun: Map<Id<"promptRuns">, RunEntityMentionDoc[]>
+) {
+  const mentionMap = new Map<
+    string,
+    {
+      entityId?: Id<"trackedEntities">;
+      name: string;
+      kind: TrackedEntityDoc["kind"];
+      mentionCount: number;
+      citationCount: number;
+      responseIds: Set<Id<"promptRuns">>;
+    }
+  >();
+
+  for (const run of runs) {
+    const mentions = mentionsByRun.get(run._id) ?? [];
+    for (const mention of mentions) {
+      const key = mentionKeyFor(mention);
+      const existing = mentionMap.get(key);
+      if (existing) {
+        existing.mentionCount += mention.mentionCount;
+        existing.citationCount += mention.citationCount;
+        existing.responseIds.add(run._id);
+      } else {
+        mentionMap.set(key, {
+          entityId: mention.trackedEntityId,
+          name: mention.name,
+          kind: mention.kind,
+          mentionCount: mention.mentionCount,
+          citationCount: mention.citationCount,
+          responseIds: new Set([run._id]),
+        });
+      }
+    }
+  }
+
+  return [...mentionMap.values()]
+    .map((entry) => ({
+      entityId: entry.entityId,
+      name: entry.name,
+      kind: entry.kind,
+      mentionCount: entry.mentionCount,
+      citationCount: entry.citationCount,
+      responseCount: entry.responseIds.size,
+    }))
+    .sort(
+      (left, right) =>
+        right.mentionCount - left.mentionCount ||
+        right.citationCount - left.citationCount
+    );
 }
 
 function getEntityTerms(entity: TrackedEntityDoc): string[] {
@@ -2647,11 +2702,34 @@ export const retryPromptRun = mutation({
     if (run == null) {
       throw new Error("Prompt run not found");
     }
+    if (isRecoverableRunStatus(run.status)) {
+      return { runId: run._id };
+    }
+
+    // A worker retry and an operator retry may race for the same provider.
+    const retryOfRunId = run.retryOfRunId ?? run._id;
+    for (const status of ["queued", "running"] as const) {
+      const activeRetry = await ctx.db
+        .query("promptRuns")
+        .withIndex("retryOfRunId_status", (q) =>
+          q.eq("retryOfRunId", retryOfRunId).eq("status", status)
+        )
+        .first();
+      if (activeRetry) {
+        return { runId: activeRetry._id };
+      }
+    }
     const prompt = await ctx.db.get(run.promptId);
     if (prompt == null) {
       throw new Error("Prompt not found");
     }
     const nextAttempt = (run.attempt ?? 1) + 1;
+    // A user can repair the provider session between attempts.
+    const currentProvider = await getProviderDocForRun(ctx, run);
+    const retryProvider =
+      currentProvider && currentProvider.slug === run.providerSlug
+        ? providerSnapshot(currentProvider)
+        : undefined;
     const queuedAt = Date.now();
     const retryRunId = await ctx.db.insert("promptRuns", {
       runGroupQueuedAt: queuedAt,
@@ -2668,19 +2746,21 @@ export const retryPromptRun = mutation({
       providerId: run.providerId,
       providerSlug: run.providerSlug,
       providerName: run.providerName,
-      providerUrl: run.providerUrl,
+      providerUrl: retryProvider?.providerUrl ?? run.providerUrl,
       channelSlug: run.channelSlug,
       channelName: run.channelName,
       transport: run.transport,
-      sessionMode: run.sessionMode,
-      sessionProfileDir: run.sessionProfileDir,
+      sessionMode: retryProvider?.sessionMode ?? run.sessionMode,
+      sessionProfileDir: retryProvider
+        ? retryProvider.sessionProfileDir
+        : run.sessionProfileDir,
       browserEngine: run.browserEngine,
       promptQueryParam: run.promptQueryParam,
       submitStrategy: run.submitStrategy,
       promptExcerpt: run.promptExcerpt ?? promptExcerptFor(prompt),
       status: "queued",
       attempt: nextAttempt,
-      retryOfRunId: run.retryOfRunId ?? run._id,
+      retryOfRunId,
       queuedAt,
       startedAt: queuedAt,
       runLabel:
@@ -2800,7 +2880,7 @@ export const triggerPromptJob = internalMutation({
 
 export const getQueueStatus = query({
   handler: async (ctx) => {
-    const [queuedRuns, runningRuns, recentRuns] = await Promise.all([
+    const [queuedRuns, runningRuns, latestFinishedRun] = await Promise.all([
       ctx.db
         .query("promptRuns")
         .withIndex("status_startedAt", (q) => q.eq("status", "queued"))
@@ -2809,12 +2889,13 @@ export const getQueueStatus = query({
         .query("promptRuns")
         .withIndex("status_startedAt", (q) => q.eq("status", "running"))
         .collect(),
-      ctx.db.query("promptRuns").withIndex("startedAt").order("desc").take(100),
+      ctx.db
+        .query("promptRuns")
+        .withIndex("finishedAt", (q) => q.gte("finishedAt", 0))
+        .order("desc")
+        .first(),
     ]);
 
-    const latestFinishedRun = recentRuns.find((run) =>
-      isTerminalRunStatus(run.status)
-    );
     const latestQueuedRun = queuedRuns
       .slice()
       .sort(
@@ -2920,11 +3001,32 @@ async function buildClaimedPromptRunPayload(
   };
 }
 
+async function nextQueuedRunForWorker(
+  ctx: MutationCtx,
+  browserEngine: BrowserEngine | undefined,
+  skipProviders?: Set<string>
+) {
+  const queue = ctx.db
+    .query("promptRuns")
+    .withIndex("status_startedAt", (q) => q.eq("status", "queued"))
+    .order("asc");
+  for await (const run of queue) {
+    if (
+      runMatchesWorkerEngine(run, browserEngine) &&
+      !skipProviders?.has(providerSlugForRun(run))
+    ) {
+      return run;
+    }
+  }
+  return null;
+}
+
 export const claimNextQueuedPromptRun = mutation({
   args: {
     runner: v.optional(v.string()),
     browserEngine: v.optional(vBrowserEngine),
     maxConcurrent: v.optional(v.float64()),
+    pausedProviders: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     const maxConcurrent = Math.max(1, Math.floor(args.maxConcurrent ?? 2));
@@ -2939,13 +3041,18 @@ export const claimNextQueuedPromptRun = mutation({
       return null;
     }
 
-    const queuedRuns = await ctx.db
-      .query("promptRuns")
-      .withIndex("status_startedAt", (q) => q.eq("status", "queued"))
-      .order("asc")
-      .collect();
-    const queuedRun = queuedRuns.find((run) =>
-      runMatchesWorkerEngine(run, args.browserEngine)
+    // A guarded worker may work on several providers, but never start a
+    // second request to one while its access check is still in flight.
+    const skipProviders = args.pausedProviders
+      ? new Set([
+          ...args.pausedProviders,
+          ...activeRuns.map(providerSlugForRun),
+        ])
+      : undefined;
+    const queuedRun = await nextQueuedRunForWorker(
+      ctx,
+      args.browserEngine,
+      skipProviders
     );
 
     if (queuedRun == null) {
@@ -2960,7 +3067,7 @@ export const claimNextQueuedPromptRun = mutation({
         responseSummary: "Prompt was deleted before the run could execute.",
         warnings: ["Prompt was deleted before execution."],
         runner: args.runner?.trim() || "local-playwright-worker",
-        browserEngine: args.browserEngine ?? queuedRun.browserEngine,
+        ...(args.browserEngine ? { browserEngine: args.browserEngine } : {}),
       });
       return null;
     }
@@ -2970,7 +3077,7 @@ export const claimNextQueuedPromptRun = mutation({
       startedAt,
       warnings: [],
       runner: args.runner?.trim() || "local-playwright-worker",
-      browserEngine: args.browserEngine ?? queuedRun.browserEngine,
+      ...(args.browserEngine ? { browserEngine: args.browserEngine } : {}),
     });
 
     return await buildClaimedPromptRunPayload(
@@ -2981,7 +3088,7 @@ export const claimNextQueuedPromptRun = mutation({
         startedAt,
         warnings: [],
         runner: args.runner?.trim() || "local-playwright-worker",
-        browserEngine: args.browserEngine ?? queuedRun.browserEngine,
+        ...(args.browserEngine ? { browserEngine: args.browserEngine } : {}),
       },
       prompt,
       args
@@ -3012,14 +3119,7 @@ export const claimNextQueuedPromptRunGroup = mutation({
       return null;
     }
 
-    const queuedRuns = await ctx.db
-      .query("promptRuns")
-      .withIndex("status_startedAt", (q) => q.eq("status", "queued"))
-      .order("asc")
-      .collect();
-    const queuedRun = queuedRuns.find((run) =>
-      runMatchesWorkerEngine(run, args.browserEngine)
-    );
+    const queuedRun = await nextQueuedRunForWorker(ctx, args.browserEngine);
 
     if (queuedRun == null) {
       return null;
@@ -3056,7 +3156,9 @@ export const claimNextQueuedPromptRunGroup = mutation({
             responseSummary: "Prompt was deleted before the run could execute.",
             warnings: ["Prompt was deleted before execution."],
             runner: args.runner?.trim() || "local-playwright-worker",
-            browserEngine: args.browserEngine ?? run.browserEngine,
+            ...(args.browserEngine
+              ? { browserEngine: args.browserEngine }
+              : {}),
           })
         )
       );
@@ -3072,7 +3174,7 @@ export const claimNextQueuedPromptRunGroup = mutation({
           startedAt,
           warnings: [],
           runner,
-          browserEngine: args.browserEngine ?? run.browserEngine,
+          ...(args.browserEngine ? { browserEngine: args.browserEngine } : {}),
         })
       )
     );
@@ -3109,10 +3211,30 @@ export const claimNextQueuedPromptRunGroup = mutation({
   },
 });
 
+export const heartbeatPromptRun = mutation({
+  args: {
+    runId: v.id("promptRuns"),
+    runner: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const run = await ctx.db.get(args.runId);
+    if (run?.status !== "running") {
+      return { ok: false, status: run?.status ?? "missing" };
+    }
+    const runner = normalizeOptionalString(args.runner);
+    if (runner && run.runner && run.runner !== runner) {
+      return { ok: false, status: "runner_mismatch" };
+    }
+    await ctx.db.patch(run._id, { lastHeartbeatAt: Date.now() });
+    return { ok: true, status: "running" };
+  },
+});
+
 export const recoverStaleRunningPromptRuns = mutation({
   args: {
     olderThanMs: v.optional(v.float64()),
     runner: v.optional(v.string()),
+    browserEngine: v.optional(vBrowserEngine),
     summary: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -3123,10 +3245,16 @@ export const recoverStaleRunningPromptRuns = mutation({
     const cutoff = Date.now() - thresholdMs;
     const runningRuns = await ctx.db
       .query("promptRuns")
-      .withIndex("status_startedAt", (q) => q.eq("status", "running"))
+      .withIndex("status_startedAt", (q) =>
+        q.eq("status", "running").lte("startedAt", cutoff)
+      )
       .collect();
 
-    const staleRuns = runningRuns.filter((run) => run.startedAt <= cutoff);
+    const staleRuns = runningRuns.filter(
+      (run) =>
+        runMatchesWorkerEngine(run, args.browserEngine) &&
+        (run.lastHeartbeatAt ?? run.startedAt) <= cutoff
+    );
     const summary =
       args.summary?.trim() ||
       "Recovered stale running job after worker interruption.";
@@ -3192,8 +3320,28 @@ export const completePromptRun = mutation({
   },
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
-    if (run == null) {
-      throw new Error("Prompt run not found");
+    // A lost mutation acknowledgement may cause a replay. Never replace a
+    // terminal result or its artifacts, including after operator cancellation.
+    if (run?.status !== "running") {
+      const citations =
+        run?.status === "success"
+          ? await ctx.db
+              .query("citations")
+              .withIndex("promptRunId", (q) => q.eq("promptRunId", args.runId))
+              .collect()
+          : [];
+      return {
+        runId: args.runId,
+        citationCount: citations.length,
+        status: run?.status ?? "missing",
+        ignored: true,
+        replay:
+          run?.status === args.status &&
+          args.finishedAt !== undefined &&
+          run.finishedAt === args.finishedAt &&
+          run.responseSummary === args.responseSummary &&
+          (!args.runner || run.runner === args.runner),
+      };
     }
 
     const shouldPersistCitations = isSuccessfulRunStatus(args.status);
@@ -3239,7 +3387,7 @@ export const completePromptRun = mutation({
       args.runId,
       compactPatch({
         status: args.status,
-        finishedAt: args.finishedAt,
+        finishedAt: args.finishedAt ?? Date.now(),
         latencyMs: args.latencyMs,
         responseText: storedResponseText.value,
         responseSummary: args.responseSummary,
@@ -3305,7 +3453,91 @@ export const completePromptRun = mutation({
       );
     }
 
-    return { runId: args.runId, citationCount: citationInputs.length };
+    return {
+      runId: args.runId,
+      citationCount: citationInputs.length,
+      status: args.status,
+      ignored: false,
+      replay: false,
+    };
+  },
+});
+
+// Operator-only repair for saved ChatGPT answers misidentified as login walls.
+// Normal worker completions still cannot overwrite terminal results.
+export const restoreGuestAnswer = internalMutation({
+  args: {
+    runId: v.id("promptRuns"),
+    evidencePath: v.string(),
+    question: v.string(),
+    answer: v.string(),
+    links: v.array(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const run = await ctx.db.get(args.runId);
+    if (
+      !run ||
+      run.status !== "blocked" ||
+      providerSlugForRun(run) !== "openai" ||
+      run.responseText ||
+      !run.responseSummary?.startsWith(
+        "ChatGPT requires a logged-in or warmed local session"
+      ) ||
+      !run.evidencePath ||
+      run.evidencePath !== args.evidencePath ||
+      !args.answer.trim() ||
+      args.links.length > 20
+    )
+      throw new Error("No matching misclassified guest capture.");
+    const prompt = await ctx.db.get(run.promptId);
+    if (!prompt || prompt.promptText !== args.question)
+      throw new Error("Capture does not match the saved question.");
+    const prior = await ctx.db
+      .query("citations")
+      .withIndex("promptRunId", (q) => q.eq("promptRunId", run._id))
+      .first();
+    if (prior) throw new Error("Capture already has sources.");
+    const sources = [...new Set(args.links)].map((url, i) => {
+      const link = new URL(url);
+      if (
+        !["http:", "https:"].includes(link.protocol) ||
+        link.username ||
+        link.password
+      )
+        throw new Error("Invalid source URL.");
+      return {
+        url,
+        domain: link.hostname,
+        position: i + 1,
+        type: "other" as const,
+      };
+    });
+    const text = truncateStoredResponseText(args.answer.trim());
+    if (text.truncated) throw new Error("Capture exceeds the storage limit.");
+    await ctx.db.patch(run._id, {
+      responseText: text.value,
+      responseSummary: args.answer.trim().slice(0, 360),
+      sourceCount: new Set(sources.map((s) => s.domain)).size,
+      status: "success",
+      warnings: [
+        ...(run.warnings ?? []),
+        "Restored from verified page HTML. Previous status was blocked. " +
+          run.responseSummary,
+      ],
+    });
+    await insertCitationsForRun(ctx, run._id, normalizeCitationInputs(sources));
+    const saved = await ctx.db
+      .query("citations")
+      .withIndex("promptRunId", (q) => q.eq("promptRunId", run._id))
+      .collect();
+    const mentions = await replaceRunEntityMentions(
+      ctx,
+      run._id,
+      args.answer,
+      saved
+    );
+    await queueRunMentionAnalysis(ctx, run._id, mentions.length);
+    return { runId: run._id, sources: saved.length };
   },
 });
 
@@ -4448,6 +4680,8 @@ export const listRunGroups = query({
           citationCount: citations.length,
           providers: sortedRuns.map((run) => ({
             runId: run._id,
+            attempt: run.attempt ?? 1,
+            retryOfRunId: run.retryOfRunId,
             providerSlug: providerSlugForRun(run),
             providerName: providerNameForRun(run),
             providerUrl: providerUrlForRun(run),
@@ -4930,56 +5164,7 @@ export const getPromptAnalysis = query({
       }))
       .sort((left, right) => right.citationCount - left.citationCount);
 
-    const mentionMap = new Map<
-      string,
-      {
-        entityId?: Id<"trackedEntities">;
-        name: string;
-        kind: TrackedEntityDoc["kind"];
-        mentionCount: number;
-        citationCount: number;
-        responseIds: Set<Id<"promptRuns">>;
-      }
-    >();
-
-    for (const run of completedRuns) {
-      const mentions = mentionsByRun.get(run._id) ?? [];
-      for (const mention of mentions) {
-        const key = mention.trackedEntityId
-          ? String(mention.trackedEntityId)
-          : `${mention.slug}:${mention.name}`;
-        const existing = mentionMap.get(key);
-        if (existing) {
-          existing.mentionCount += mention.mentionCount;
-          existing.citationCount += mention.citationCount;
-          existing.responseIds.add(run._id);
-        } else {
-          mentionMap.set(key, {
-            entityId: mention.trackedEntityId,
-            name: mention.name,
-            kind: mention.kind,
-            mentionCount: mention.mentionCount,
-            citationCount: mention.citationCount,
-            responseIds: new Set([run._id]),
-          });
-        }
-      }
-    }
-
-    const entityBreakdown = [...mentionMap.values()]
-      .map((entry) => ({
-        entityId: entry.entityId,
-        name: entry.name,
-        kind: entry.kind,
-        mentionCount: entry.mentionCount,
-        citationCount: entry.citationCount,
-        responseCount: entry.responseIds.size,
-      }))
-      .sort(
-        (left, right) =>
-          right.mentionCount - left.mentionCount ||
-          right.citationCount - left.citationCount
-      );
+    const entityBreakdown = rankMentions(completedRuns, mentionsByRun);
 
     return {
       prompt: {
@@ -5123,13 +5308,11 @@ export const listSources = query({
     const rangeMs = (args.rangeDays ?? 30) * 24 * 60 * 60 * 1000;
     const rangeStart = Date.now() - rangeMs;
 
-    const selectedRuns = (await collectRunsSince(ctx, rangeStart))
-      .filter(
-        (run) =>
-          (!args.provider || run.providerSlug === args.provider) &&
-          isSuccessfulRunStatus(run.status)
-      )
-      .sort((left, right) => right.startedAt - left.startedAt);
+    const selectedRuns = (await collectRunsSince(ctx, rangeStart)).filter(
+      (run) =>
+        (!args.provider || run.providerSlug === args.provider) &&
+        isSuccessfulRunStatus(run.status)
+    );
 
     const prompts = await ctx.db.query("prompts").collect();
     const promptById = new Map(prompts.map((prompt) => [prompt._id, prompt]));
@@ -5351,14 +5534,17 @@ export const getOverview = query({
 
     const providerSet = new Set<string>(
       [
-        ...currentSuccessfulRuns.map((run) => providerNameForRun(run)),
+        ...currentRuns.map((run) => providerNameForRun(run)),
         ...previousSuccessfulRuns.map((run) => providerNameForRun(run)),
       ].filter((name): name is string => Boolean(name?.trim()))
     );
     const providerComparison = [...providerSet]
       .map((providerName) => {
-        const providerCurrent = currentSuccessfulRuns.filter(
+        const attempts = currentRuns.filter(
           (run) => providerNameForRun(run) === providerName
+        );
+        const providerCurrent = attempts.filter((run) =>
+          isSuccessfulRunStatus(run.status)
         );
         const providerPrevious = previousSuccessfulRuns.filter(
           (run) => providerNameForRun(run) === providerName
@@ -5367,6 +5553,9 @@ export const getOverview = query({
         const providerPreviousMetrics = summarizeRunMetrics(providerPrevious);
         return {
           provider: providerName,
+          attempts: attempts.length,
+          blocked: attempts.filter((run) => run.status === "blocked").length,
+          failed: attempts.filter((run) => run.status === "failed").length,
           runCount: providerCurrentMetrics.runCount,
           visibility: providerCurrentMetrics.visibility,
           citationQuality: providerCurrentMetrics.citationQuality,
@@ -5446,9 +5635,6 @@ export const getOverview = query({
         const promptCitations = promptRuns.flatMap(
           (run) => currentCitationsByRun.get(run._id) ?? []
         );
-        const mentions = promptRuns.flatMap(
-          (run) => mentionsByRun.get(run._id) ?? []
-        );
         const latestRun = promptRuns[0];
         return {
           promptId: prompt._id,
@@ -5464,63 +5650,17 @@ export const getOverview = query({
           responseDrift: computeResponseDrift(
             promptRuns.map((run) => run.responseText ?? run.responseSummary)
           ),
-          topEntity: mentions[0]?.name,
+          topEntity: rankMentions(promptRuns, mentionsByRun)[0]?.name,
         };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null)
       .sort((left, right) => right.responseCount - left.responseCount)
       .slice(0, 8);
 
-    const entityLeaderboardMap = new Map<
-      string,
-      {
-        entityId?: Id<"trackedEntities">;
-        name: string;
-        kind: TrackedEntityDoc["kind"];
-        mentionCount: number;
-        responseIds: Set<Id<"promptRuns">>;
-        citationCount: number;
-      }
-    >();
-    for (const run of currentSuccessfulRuns) {
-      const mentions = mentionsByRun.get(run._id) ?? [];
-      for (const mention of mentions) {
-        const key = mention.trackedEntityId
-          ? String(mention.trackedEntityId)
-          : `${mention.slug}:${mention.name}`;
-        const existing = entityLeaderboardMap.get(key);
-        if (existing) {
-          existing.mentionCount += mention.mentionCount;
-          existing.citationCount += mention.citationCount;
-          existing.responseIds.add(run._id);
-        } else {
-          entityLeaderboardMap.set(key, {
-            entityId: mention.trackedEntityId,
-            name: mention.name,
-            kind: mention.kind,
-            mentionCount: mention.mentionCount,
-            responseIds: new Set([run._id]),
-            citationCount: mention.citationCount,
-          });
-        }
-      }
-    }
-
-    const entityLeaderboard = [...entityLeaderboardMap.values()]
-      .map((entry) => ({
-        entityId: entry.entityId,
-        name: entry.name,
-        kind: entry.kind,
-        mentionCount: entry.mentionCount,
-        responseCount: entry.responseIds.size,
-        citationCount: entry.citationCount,
-      }))
-      .sort(
-        (left, right) =>
-          right.mentionCount - left.mentionCount ||
-          right.citationCount - left.citationCount
-      )
-      .slice(0, 8);
+    const entityLeaderboard = rankMentions(
+      currentSuccessfulRuns,
+      mentionsByRun
+    ).slice(0, 8);
 
     return {
       kpis: {

@@ -1,4 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 vi.mock("../runner/run-monitor.mjs", async (importOriginal) => {
   const actual =
@@ -54,6 +60,26 @@ describe("shouldAutoRetry", () => {
     ).toBe(true);
   });
 
+  it.each([
+    ["Provider flow timed out after 180s", true],
+    ["Google AI Mode response did not become ready within 45000ms.", true],
+    ["Response did not start within 45000ms.", true],
+    ["Le Chat response did not settle within 300000ms.", true],
+    ["Proxy connection failed", true],
+    ["page.goto: net::ERR_PROXY_CONNECTION_FAILED", true],
+    ["page.goto: NS_ERROR_NET_RESET", true],
+    ["Proxy authentication failed during timeout", false],
+    ["Proxy configuration error: invalid timeout", false],
+    ["Unknown provider", false],
+  ])("classifies transport failure %s", async (summary, retriable) => {
+    const { shouldAutoRetry } =
+      await import("../runner/process-queued-runs.mjs");
+    const result = { status: "failed", summary };
+    expect(shouldAutoRetry(result, { attempt: 1 })).toBe(retriable);
+    expect(shouldAutoRetry(result, { attempt: 2 })).toBe(false);
+    expect(shouldAutoRetry({ ...result, status: "blocked" }, {})).toBe(false);
+  });
+
   it("stops retrying once the attempt limit is reached", async () => {
     const { shouldAutoRetry } =
       await import("../runner/process-queued-runs.mjs");
@@ -88,6 +114,34 @@ describe("buildRetryLabel", () => {
 });
 
 describe("buildRunConfig", () => {
+  it("isolates credentials between stored providers but keeps the selected provider's session", async () => {
+    const { buildRunConfig } =
+      await import("../runner/process-queued-runs.mjs");
+    const baseConfig = {
+      provider: "openai",
+      browser: {
+        engine: "camoufox",
+        storageStatePath: "openai.json",
+        userDataDir: "openai",
+      },
+      sessionJson: "OpenAI session",
+      authProfile: { headers: { Authorization: "OpenAI token" } },
+    };
+    const prompt = { providerSlug: "google-ai-mode", sessionMode: "stored" };
+    const config = buildRunConfig(baseConfig, { prompt });
+    expect(config.authProfile).toBeUndefined();
+    expect(config.sessionJson).toBeUndefined();
+    expect(config.browser.userDataDir).toBeUndefined();
+    expect(config.browser.storageStatePath).toBe(
+      "runner/google-ai-mode.storage-state.json"
+    );
+    expect(
+      buildRunConfig(baseConfig, {
+        prompt: { ...prompt, providerSessionJson: "Google session" },
+      }).sessionJson
+    ).toBe("Google session");
+  });
+
   it("uses typed composer submission for OpenAI queue runs and defaults to local profile", async () => {
     const { buildRunConfig } =
       await import("../runner/process-queued-runs.mjs");
@@ -390,7 +444,7 @@ describe("buildRunConfig", () => {
     );
   });
 
-  it("keeps Camoufox queue runs stored even when a stale provider snapshot says guest", async () => {
+  it("honors guest mode even when the Camoufox worker has a stored session", async () => {
     const { buildRunConfig } =
       await import("../runner/process-queued-runs.mjs");
 
@@ -418,10 +472,8 @@ describe("buildRunConfig", () => {
       }
     );
 
-    expect(config.sessionMode).toBe("stored");
-    expect(config.browser.storageStatePath).toBe(
-      "runner/camoufox.storage-state.json"
-    );
+    expect(config.sessionMode).toBe("guest");
+    expect(config.browser.storageStatePath).toBeUndefined();
   });
 
   it("propagates nodriver queue engine config without using Camoufox storage state", async () => {
@@ -513,6 +565,31 @@ describe("buildRunConfig", () => {
 });
 
 describe("resolveWorkerConfig", () => {
+  it("keeps claims and execution on the same configured engine as preflight", async () => {
+    const { resolveWorkerConfig, buildRunConfig } =
+      await import("../runner/process-queued-runs.mjs");
+    vi.stubEnv("OPENPEEC_BROWSER_ENGINE", "camoufox");
+    const run = { prompt: { providerSlug: "openai" } };
+    expect(resolveWorkerConfig({}, {}).browserEngine).toBe("camoufox");
+    expect(buildRunConfig({}, run).browser.engine).toBe("camoufox");
+    const config = { browserEngine: "nodriver" };
+    expect(resolveWorkerConfig(config, {}).browserEngine).toBe("nodriver");
+    expect(buildRunConfig(config, run).browser.engine).toBe("nodriver");
+  });
+
+  it.each([
+    "maxAttempts",
+    "maxConcurrent",
+    "staleThresholdMs",
+    "staleRecoveryIntervalMs",
+  ])(
+    "rejects a malformed %s instead of disabling queue limits",
+    async (key) => {
+      const { resolveWorkerConfig } =
+        await import("../runner/process-queued-runs.mjs");
+      expect(() => resolveWorkerConfig({}, { [key]: NaN })).toThrow(key);
+    }
+  );
   it("keeps the requested run concurrency for Camoufox", async () => {
     const { resolveWorkerConfig } =
       await import("../runner/process-queued-runs.mjs");
@@ -535,6 +612,20 @@ describe("resolveWorkerConfig", () => {
 });
 
 describe("maybeRecoverStaleRuns", () => {
+  it("only requests recovery for the worker's own engine", async () => {
+    const { maybeRecoverStaleRuns, resolveWorkerConfig } =
+      await import("../runner/process-queued-runs.mjs");
+    const client = {
+      mutation: vi.fn().mockResolvedValue({ recoveredCount: 0 }),
+    };
+    const worker = resolveWorkerConfig({ browser: { engine: "camoufox" } }, {});
+    await maybeRecoverStaleRuns(client, worker, { lastRecoveryAt: 0 });
+    expect(client.mutation.mock.calls[0][1]).toMatchObject({
+      browserEngine: "camoufox",
+      runner: "local-camoufox-worker",
+    });
+  });
+
   it("keeps the queue worker alive when stale recovery is not deployed yet", async () => {
     const { maybeRecoverStaleRuns } =
       await import("../runner/process-queued-runs.mjs");
@@ -590,9 +681,192 @@ describe("maybeRecoverStaleRuns", () => {
 });
 
 describe("processClaimedRunGroup", () => {
+  it("keeps explicitly skipped services paused regardless of argument order", async () => {
+    const { parseArgs } = await import("../runner/process-queued-runs.mjs");
+    const skip = ["--skip-provider", "google-ai-mode"];
+    for (const flags of [
+      [...skip, "--pause-on-block"],
+      ["--pause-on-block", ...skip],
+    ]) {
+      expect(parseArgs(flags).pausedProviders).toEqual(
+        new Set(["google-ai-mode"])
+      );
+    }
+  });
+  const claimed = {
+    runGroupId: "group",
+    runs: [
+      {
+        runId: "run_1",
+        startedAt: 1,
+        runLabel: "Visibility check",
+        prompt: { id: "prompt", excerpt: "Example", promptText: "Example" },
+      },
+    ],
+  };
+  const success = {
+    status: "success",
+    responseText: "Saved answer",
+    finishedAt: 200,
+    citations: [{ domain: "example.com" }],
+  };
+  const failed = {
+    status: "failed",
+    summary: "Proxy connection failed",
+    finishedAt: 200,
+    citations: [],
+  };
+
+  async function setup() {
+    const { processClaimedRunGroup, resolveWorkerConfig } =
+      await import("../runner/process-queued-runs.mjs");
+    const { runMonitor } = await import("../runner/run-monitor.mjs");
+    const client = { mutation: vi.fn().mockResolvedValue({}) };
+    const worker = resolveWorkerConfig({}, { staleThresholdMs: 60_000 });
+    const execute = (pausedProviders?: Set<string>) =>
+      processClaimedRunGroup(
+        client,
+        {},
+        pausedProviders
+          ? {
+              ...claimed,
+              runs: claimed.runs.map((r) => ({
+                ...r,
+                prompt: { ...r.prompt, providerSlug: "openai" },
+              })),
+            }
+          : claimed,
+        { pausedProviders },
+        worker
+      );
+    return { client, execute, monitor: vi.mocked(runMonitor) };
+  }
+
   beforeEach(async () => {
     const { runMonitor } = await import("../runner/run-monitor.mjs");
     vi.mocked(runMonitor).mockReset();
+  });
+
+  it("pauses only the blocked service and leaves local errors retryable", async () => {
+    const { execute, monitor } = await setup();
+    const paused = new Set<string>();
+    monitor.mockResolvedValueOnce({
+      ...failed,
+      summary: "Local browser timeout",
+    });
+    await execute(paused);
+    expect(paused.size).toBe(0);
+    monitor.mockResolvedValueOnce({
+      ...failed,
+      status: "blocked",
+      summary: "Sign in",
+    });
+    await execute(paused);
+    expect([...paused]).toEqual(["openai"]);
+  });
+
+  it("replays the same answer and citations after losing a completion response", async () => {
+    vi.useFakeTimers();
+    const { client, execute, monitor } = await setup();
+    monitor.mockResolvedValue(success);
+    client.mutation
+      .mockRejectedValueOnce(new Error("fetch failed"))
+      .mockResolvedValueOnce({
+        ignored: true,
+        replay: true,
+        status: "success",
+      });
+    const pending = execute();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(pending).resolves.toBe(true);
+    expect(monitor).toHaveBeenCalledOnce();
+    expect(client.mutation).toHaveBeenCalledTimes(2);
+    const [first, second] = client.mutation.mock.calls;
+    expect(first[1]).toMatchObject(success);
+    expect(second[1]).toBe(first[1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds persistence retries without replacing the original result", async () => {
+    vi.useFakeTimers();
+    const { client, execute, monitor } = await setup();
+    monitor.mockResolvedValue(success);
+    client.mutation.mockRejectedValue(new Error("fetch failed"));
+    const pending = execute();
+    await vi.advanceTimersByTimeAsync(16_000);
+    await expect(pending).resolves.toBe(false);
+    expect(monitor).toHaveBeenCalledOnce();
+    expect(client.mutation).toHaveBeenCalledTimes(5);
+    for (const [, args] of client.mutation.mock.calls) {
+      expect(args).toMatchObject(success);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not submit a second failure when queuing a retry fails", async () => {
+    const { client, execute, monitor } = await setup();
+    monitor.mockRejectedValue(new Error("Proxy connection failed"));
+    client.mutation
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("fetch failed"));
+    await expect(execute()).resolves.toBe(false);
+    expect(client.mutation).toHaveBeenCalledTimes(2);
+    const [completion, retry] = client.mutation.mock.calls;
+    expect(completion[1]).toMatchObject({
+      status: "failed",
+      responseSummary: "Proxy connection failed",
+    });
+    expect(retry[1]).toEqual({
+      runId: "run_1",
+      label: "Visibility check [retry 2]",
+    });
+  });
+
+  it("does not auto-retry a cancelled run after a late monitor failure", async () => {
+    const { client, execute, monitor } = await setup();
+    monitor.mockResolvedValue(failed);
+    client.mutation.mockResolvedValue({ ignored: true, status: "cancelled" });
+    await expect(execute()).resolves.toBe(false);
+    expect(client.mutation).toHaveBeenCalledOnce();
+  });
+
+  it("queues a single retry when the backend already saved the same failed attempt", async () => {
+    const { client, execute, monitor } = await setup();
+    monitor.mockResolvedValue(failed);
+    client.mutation.mockResolvedValueOnce({
+      ignored: true,
+      replay: true,
+      status: "failed",
+    });
+    await expect(execute()).resolves.toBe(false);
+    expect(client.mutation).toHaveBeenCalledTimes(2);
+    expect(client.mutation.mock.calls[1][1]).toEqual({
+      runId: "run_1",
+      label: "Visibility check [retry 2]",
+    });
+  });
+
+  it("keeps a slow job alive, then stops heartbeats if the browser hangs", async () => {
+    vi.useFakeTimers();
+    const { client, execute, monitor } = await setup();
+    let release!: (value: unknown) => void;
+    monitor.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      })
+    );
+    const pending = execute();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(client.mutation).toHaveBeenCalledOnce();
+    expect(client.mutation.mock.calls[0][1]).toEqual({
+      runId: "run_1",
+      runner: "local-playwright-worker",
+    });
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(client.mutation).toHaveBeenCalledTimes(5);
+    expect(vi.getTimerCount()).toBe(0);
+    release(success);
+    await expect(pending).resolves.toBe(true);
   });
 
   it("starts every provider child before completing the group", async () => {

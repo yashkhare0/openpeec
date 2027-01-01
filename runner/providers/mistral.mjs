@@ -1,7 +1,6 @@
 // Mistral Le Chat provider adapter for the OpenPeec runner.
 //
-// Le Chat (chat.mistral.ai/chat) is a guest-friendly chat surface that
-// auto-performs web search for many queries. Citations render as a "Sources"
+// Le Chat can search the web. Citations render as a "Sources"
 // button at the end of the assistant message; clicking it opens a 320px-wide
 // side sheet on the right with the actual <a href> elements. Inline pills in
 // the body are buttons that show only the domain name and have no href, so
@@ -19,64 +18,6 @@ function normalizeText(input) {
     .trim();
 }
 
-// Le Chat shows a "Le Chat Terms of Service / You must accept our Terms…
-// Accept and continue" modal on the first guest visit; until it's clicked
-// the composer is in the DOM but covered by the modal overlay, so clicks
-// land on the overlay and time out. Cookie banners and similar consent
-// dialogs follow the same pattern. List the most specific selectors first
-// so we avoid clicking the wrong "Accept" elsewhere on the page.
-const CONSENT_DISMISS_SELECTORS = [
-  'button:has-text("Accept and continue")',
-  'button:has-text("Accept all")',
-  'button:has-text("Accept")',
-  'button:has-text("Reject all")',
-  'button:has-text("Reject")',
-  'button:has-text("OK")',
-  'button[aria-label="Close"]',
-];
-
-async function dismissConsentBanners(page, attempts = 3) {
-  let dismissedAny = false;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    let dismissedThisPass = false;
-    for (const selector of CONSENT_DISMISS_SELECTORS) {
-      const button = page.locator(selector).first();
-      const exists = await button.count().catch(() => 0);
-      if (!exists) continue;
-      const visible = await button.isVisible().catch(() => false);
-      if (!visible) continue;
-      // Try a normal click first; if Playwright reports the click was
-      // intercepted (Radix Dialog can lift overlays mid-animation) fall
-      // back to a forced click and then a JS dispatch as last resort.
-      let clicked = false;
-      try {
-        await button.click({ timeout: 2_000 });
-        clicked = true;
-      } catch {
-        try {
-          await button.click({ timeout: 2_000, force: true });
-          clicked = true;
-        } catch {
-          try {
-            await button.evaluate((el) => el.click());
-            clicked = true;
-          } catch {
-            clicked = false;
-          }
-        }
-      }
-      if (clicked) {
-        await page.waitForTimeout(500);
-        dismissedThisPass = true;
-        dismissedAny = true;
-        break;
-      }
-    }
-    if (!dismissedThisPass) break;
-  }
-  return dismissedAny;
-}
-
 const RATE_LIMIT_PATTERNS = [
   /you have reached the message limit/i,
   /please wait before sending/i,
@@ -86,6 +27,8 @@ const RATE_LIMIT_PATTERNS = [
 ];
 
 const AUTH_GATE_PATTERNS = [
+  /login or sign\s?up below/i,
+  /login - mistral ai/i,
   /sign in to (?:start|continue|use)/i,
   /create an account to/i,
   /please log in/i,
@@ -96,9 +39,12 @@ export function getMistralAccessBlockerReason(title, bodyText, options = {}) {
     `${normalizeText(title)} ${normalizeText(bodyText)} ${normalizeText(
       options.url
     )}`.toLowerCase();
+  if (/you must accept our terms|le chat terms of service/i.test(haystack)) {
+    return "Le Chat requires a manual review of its terms. Open the provider session before retrying.";
+  }
   for (const pattern of RATE_LIMIT_PATTERNS) {
     if (pattern.test(haystack)) {
-      return "Le Chat rate-limited the guest session before the answer could be read.";
+      return "Le Chat rate-limited the session before the answer could be read.";
     }
   }
   for (const pattern of AUTH_GATE_PATTERNS) {
@@ -107,6 +53,16 @@ export function getMistralAccessBlockerReason(title, bodyText, options = {}) {
     }
   }
   return null;
+}
+
+async function checkLeChatAccess(page) {
+  const state = await page
+    .evaluate(() => ({
+      title: document.title,
+      text: document.body?.innerText ?? "",
+    }))
+    .catch(() => null);
+  return state && getMistralAccessBlockerReason(state.title, state.text);
 }
 
 const MISTRAL_PROMPT_INPUT_SELECTOR = 'div[contenteditable="true"]';
@@ -185,17 +141,13 @@ async function waitForLeChatResponseSettled({ page, config, promptText }) {
     }
     // Re-check for an immediate access blocker (rate-limit text in body) so
     // we don't waste the full timeout sitting on a blocker page.
-    const blockerHit = await page
-      .evaluate(() => {
-        const text = document.body?.innerText ?? "";
-        return /rate limit|too many requests|message limit/i.test(text);
-      })
-      .catch(() => false);
-    if (blockerHit) {
+    const reason = await checkLeChatAccess(page);
+    if (reason) {
       return {
         responseStarted: false,
         settled: false,
-        reason: "Le Chat rate-limited before the response started.",
+        blocked: true,
+        reason,
       };
     }
     await page.waitForTimeout(500);
@@ -252,20 +204,34 @@ export async function runMistralPromptFlow({
   let promptSubmitted = false;
   let responseStarted = false;
 
-  // First-visit ToS modal can take ~1s to mount after the SPA hydrates, so
-  // give it a beat then dismiss whatever consent dialog is up.
+  // Give the SPA time to display a login or terms gate. Never accept terms for the user.
   await page.waitForTimeout(1_200);
-  await dismissConsentBanners(page).catch(() => {});
+  const reason = await checkLeChatAccess(page);
+  if (reason) {
+    return {
+      status: "blocked",
+      summary: reason,
+      fallbackUsed: true,
+      promptSubmitted,
+      responseStarted,
+    };
+  }
 
   const readiness = await waitForLeChatComposer(
     page,
     config,
     promptReadyTimeoutMs
   );
-  // ToS / cookie dialog can appear AFTER the composer is in the DOM, so
-  // re-check consent before the click — otherwise the click lands on the
-  // overlay and times out.
-  await dismissConsentBanners(page).catch(() => {});
+  const gate = await checkLeChatAccess(page);
+  if (gate) {
+    return {
+      status: "blocked",
+      summary: gate,
+      fallbackUsed: true,
+      promptSubmitted,
+      responseStarted,
+    };
+  }
   if (!readiness.ok) {
     warnings.push(readiness.reason);
     return {
@@ -325,6 +291,16 @@ export async function runMistralPromptFlow({
       }
     }
   } catch (error) {
+    const gate = await checkLeChatAccess(page);
+    if (gate) {
+      return {
+        status: "blocked",
+        summary: gate,
+        fallbackUsed: true,
+        promptSubmitted,
+        responseStarted,
+      };
+    }
     fallbackUsed = true;
     status = "failed";
     summary = `Le Chat prompt submission failed: ${
@@ -348,7 +324,11 @@ export async function runMistralPromptFlow({
   responseStarted = settled.responseStarted;
   if (!settled.settled) {
     fallbackUsed = true;
-    status = settled.responseStarted ? "success" : "failed";
+    status = settled.blocked
+      ? "blocked"
+      : settled.responseStarted
+        ? "success"
+        : "failed";
     summary =
       settled.reason ??
       "Le Chat response did not finish within the time budget.";

@@ -34,6 +34,7 @@ import {
   runDomainHopSequence,
 } from "./session-warmup.mjs";
 import { dismissInterstitials } from "./interstitial-handler.mjs";
+import { saveStorageState } from "./session-state.mjs";
 import { solveGoogleSorryCaptcha } from "./captcha-handler.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -232,16 +233,20 @@ export async function loadRunnerSessionMaterial(config) {
       : []),
   ];
 
-  return {
-    material: {
-      ...browserMaterial,
-      ...authMaterial,
-      ...providerMaterial,
-      ...(headers ? { headers } : {}),
-      ...(cookies.length ? { cookies } : {}),
-    },
-    warnings,
+  const material = {
+    ...browserMaterial,
+    ...authMaterial,
+    ...providerMaterial,
+    ...(headers ? { headers } : {}),
+    ...(cookies.length ? { cookies } : {}),
   };
+  if (
+    providerMaterial.storageState ||
+    (authMaterial.storageState && !providerMaterial.storageStatePath)
+  ) {
+    delete material.storageStatePath;
+  }
+  return { material, warnings };
 }
 
 /** Default disk location for the local real-Chrome session (same as capture-session / open-session). */
@@ -351,6 +356,7 @@ function canonicalizeCitationUrl(input) {
 
   try {
     const parsed = new URL(text);
+    if (!["http:", "https:"].includes(parsed.protocol)) return "";
     if (
       parsed.hostname.replace(/^www\./i, "").toLowerCase() === "google.com" &&
       parsed.pathname === "/url"
@@ -378,7 +384,7 @@ function canonicalizeCitationUrl(input) {
     parsed.hash = "";
     return parsed.toString();
   } catch {
-    return text;
+    return "";
   }
 }
 
@@ -391,6 +397,68 @@ function resolvePromptReadyTimeoutMs(config) {
     3000,
     responseTimeoutMs
   );
+}
+
+function describeError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function resolveProviderFlowTimeoutMs(
+  config,
+  promptReadyTimeoutMs = resolvePromptReadyTimeoutMs(config)
+) {
+  const navigationTimeoutMs = config.navigation.timeoutMs ?? 30_000;
+  const responseStartTimeoutMs = config.timing.responseStartTimeoutMs ?? 45_000;
+  const responseTimeoutMs = config.timing.responseTimeoutMs ?? 300_000;
+  const settleDelayMs = config.timing.settleDelayMs ?? 1_500;
+  return clamp(
+    Math.floor(
+      navigationTimeoutMs +
+        promptReadyTimeoutMs +
+        responseStartTimeoutMs +
+        responseTimeoutMs +
+        settleDelayMs +
+        60_000
+    ),
+    120_000,
+    12 * 60_000
+  );
+}
+
+export async function withOperationTimeout(promise, timeoutMs, label) {
+  let timeout;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          reject(
+            new Error(
+              `${label} timed out after ${Math.ceil(timeoutMs / 1000)}s`
+            )
+          );
+        }, timeoutMs);
+        timeout.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timeout) {
+      clearTimeout(timeout);
+    }
+  }
+}
+
+async function bestEffortWithTimeout(label, timeoutMs, operation, warnings) {
+  try {
+    return await withOperationTimeout(
+      Promise.resolve().then(operation),
+      timeoutMs,
+      label
+    );
+  } catch (error) {
+    warnings.push(`${label} failed: ${describeError(error)}`);
+    return undefined;
+  }
 }
 
 function classifySourceType(domain) {
@@ -481,6 +549,18 @@ export function normalizeRunnerConfig(rawConfig) {
     ...(providerDefaults.extraction ?? {}),
     ...(rawConfig.extraction ?? {}),
   };
+  // Recognize the selector written into earlier copies of the example
+  // config. Keep intentional custom selectors intact.
+  if (provider === OPENAI_PROVIDER) {
+    for (const key of ["responseContainerSelector", "responseTextSelector"]) {
+      if (
+        extraction[key] ===
+        "[data-message-author-role='assistant']:not([data-message-id*='request-placeholder']):last-of-type"
+      ) {
+        extraction[key] = providerDefaults.extraction[key];
+      }
+    }
+  }
   const selectors = rawConfig.selectors ?? {};
   const assertions = {
     ...(providerDefaults.assertions ?? {}),
@@ -530,6 +610,7 @@ export function normalizeRunnerConfig(rawConfig) {
   if (
     sessionMode === "stored" &&
     engine === CAMOUFOX_ENGINE &&
+    provider === OPENAI_PROVIDER &&
     !storageStatePath
   ) {
     storageStatePath = DEFAULT_CAMOUFOX_STORAGE_STATE_PATH;
@@ -661,8 +742,7 @@ async function persistStorageStateIfConfigured(context, config, warnings) {
 
   const absolutePath = resolvePathIfRelative(storageStatePath);
   try {
-    await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-    await context.storageState({ path: absolutePath });
+    await saveStorageState(context, absolutePath);
     return absolutePath;
   } catch (error) {
     warnings.push(
@@ -701,6 +781,7 @@ export async function createSharedRunnerBrowserSession(config, options = {}) {
   }
 
   const session = await launchRunnerBrowserContext({
+    targetUrl: normalizedConfig.navigation.url,
     browserOptions: normalizedConfig.browser,
     contextOptions,
     persistentProfileDir: null,
@@ -952,9 +1033,9 @@ export async function extractResponseAndCitations(page, config, options = {}) {
       auxiliaryContainerSelectors,
     }) => {
       const fallbackContainer = document.querySelector("main") ?? document.body;
-      const explicitResponseContainer = document.querySelector(
-        responseContainerSelector
-      );
+      const explicitResponseContainer = Array.from(
+        document.querySelectorAll(responseContainerSelector)
+      ).at(-1);
       const responseContainer = explicitResponseContainer ?? fallbackContainer;
       const responseContainerFound = Boolean(explicitResponseContainer);
 
@@ -1004,19 +1085,28 @@ export async function extractResponseAndCitations(page, config, options = {}) {
         }
       }
 
-      const rawLinks = allLinks.slice(0, maxCitations);
-
-      const citations = rawLinks.map((anchor, index) => {
-        const href = anchor.getAttribute("href") ?? "";
-        const absoluteUrl = href
-          ? new URL(href, window.location.href).toString()
-          : window.location.href;
+      const citations = [];
+      const seenUrls = new Set();
+      for (const anchor of allLinks) {
+        if (citations.length >= maxCitations) break;
+        const href = anchor.getAttribute("href")?.trim();
+        if (!href || href.startsWith("#")) continue;
+        let absoluteUrl;
+        try {
+          const parsed = new URL(href, window.location.href);
+          if (!["http:", "https:"].includes(parsed.protocol)) continue;
+          absoluteUrl = parsed.toString();
+        } catch {
+          continue;
+        }
+        if (seenUrls.has(absoluteUrl)) continue;
+        seenUrls.add(absoluteUrl);
 
         const nearestTextContainer =
           anchor.closest("li, article, section, div, p") ?? anchor;
 
-        return {
-          index: index + 1,
+        citations.push({
+          index: citations.length + 1,
           url: absoluteUrl,
           rawTitle:
             (anchor.textContent ?? anchor.getAttribute("aria-label") ?? "")
@@ -1026,18 +1116,14 @@ export async function extractResponseAndCitations(page, config, options = {}) {
             .replace(/\s+/g, " ")
             .trim()
             .slice(0, 260),
-        };
-      });
+        });
+      }
 
       return {
         pageTitle: document.title,
         finalUrl: window.location.href,
         responseContainerFound,
-        responseText:
-          responseText ||
-          fallbackContainer.innerText ||
-          fallbackContainer.textContent ||
-          "",
+        responseText: responseContainerFound ? responseText : "",
         responseHtml: responseContainer.outerHTML ?? "",
         citations,
       };
@@ -1565,7 +1651,7 @@ export async function runMonitor(config, options = {}) {
       runLabel: normalizedConfig.runLabel,
       provider: normalizedConfig.provider,
       platform: normalizedConfig.platform,
-      status: "blocked",
+      status: preflight.status === "failed" ? "failed" : "blocked",
       startedAt: finishedAt,
       finishedAt,
       latencyMs: 0,
@@ -1627,6 +1713,10 @@ export async function runMonitor(config, options = {}) {
     await loadRunnerSessionMaterial(normalizedConfig);
   warnings.push(...sessionWarnings);
   const promptReadyTimeoutMs = resolvePromptReadyTimeoutMs(normalizedConfig);
+  const providerFlowTimeoutMs = resolveProviderFlowTimeoutMs(
+    normalizedConfig,
+    promptReadyTimeoutMs
+  );
   const persistentProfileDir = normalizedConfig.browser.userDataDir
     ? resolvePathIfRelative(normalizedConfig.browser.userDataDir)
     : null;
@@ -1637,13 +1727,9 @@ export async function runMonitor(config, options = {}) {
   let page;
   let pageVideo = null;
   let runDir = null;
-  let tracePath = null;
-  let videoPath = null;
-  let pageHtmlPath = null;
-  let responseHtmlPath = null;
-  let sourcesPath = null;
-  let networkPath = null;
-  let consolePath = null;
+  const artifacts = { video: null };
+  const saveArtifact = async (label, operation) =>
+    (await bestEffortWithTimeout(label, 20_000, operation, warnings)) ?? null;
 
   const extractForProvider = async (targetPage, targetConfig) => {
     if (providerAdapter.extractRawResponse) {
@@ -1677,19 +1763,28 @@ export async function runMonitor(config, options = {}) {
   };
 
   try {
-    const artifactsDir = path.resolve(__dirname, "artifacts");
-    await fs.mkdir(artifactsDir, { recursive: true });
-    const monitorSlug = sanitizeForFilename(normalizedConfig.runLabel);
-    runDir = path.join(artifactsDir, `${monitorSlug}-${startedAt}`);
-    await fs.mkdir(runDir, { recursive: true });
+    runDir = await saveArtifact("Evidence directory", async () => {
+      const artifactsDir = path.resolve(__dirname, "artifacts");
+      await fs.mkdir(artifactsDir, { recursive: true });
+      const { bavail, bsize } = await fs.statfs(artifactsDir);
+      if (bavail * bsize < 1024 ** 3) {
+        warnings.push(
+          "Evidence capture skipped. Less than 1 GiB of disk space remains."
+        );
+        return null;
+      }
+      const slug = sanitizeForFilename(normalizedConfig.runLabel);
+      return fs.mkdtemp(path.join(artifactsDir, `${slug}-${startedAt}-`));
+    });
+    artifacts.runDir = runDir;
 
     if (!browserSession) {
       const contextOptions = {};
-      if (normalizedConfig.browser.engine === CAMOUFOX_ENGINE) {
+      if (runDir && normalizedConfig.browser.engine === CAMOUFOX_ENGINE) {
         warnings.push(
           "Camoufox uses screenshots, traces, DOM, network, and console artifacts; Playwright video recording is disabled because Firefox remote server does not support it."
         );
-      } else {
+      } else if (runDir) {
         contextOptions.recordVideo = {
           dir: runDir,
           size: { width: 1440, height: 900 },
@@ -1718,6 +1813,7 @@ export async function runMonitor(config, options = {}) {
       }
 
       browserSession = await launchRunnerBrowserContext({
+        targetUrl: deepLinkUrl,
         browserOptions: normalizedConfig.browser,
         contextOptions,
         persistentProfileDir,
@@ -1726,11 +1822,16 @@ export async function runMonitor(config, options = {}) {
     }
     context = browserSession.context;
     warnings.push(...browserSession.warnings);
-    await context.tracing.start({
-      screenshots: true,
-      snapshots: true,
-      sources: true,
-    });
+    if (runDir) {
+      await saveArtifact("Trace startup", async () => {
+        await context.tracing.start({
+          screenshots: true,
+          snapshots: true,
+          sources: true,
+        });
+        artifacts.trace = path.join(runDir, "trace.zip");
+      });
+    }
     await applyAuthMaterialToContext(context, authMaterial);
 
     page = await context.newPage();
@@ -1750,16 +1851,8 @@ export async function runMonitor(config, options = {}) {
     });
     pageVideo = page.video();
     const browserUserAgent = await page.evaluate(() => navigator.userAgent);
-    const screenshotPath = path.join(runDir, "page.png");
-    const responseScreenshotPath = path.join(runDir, "response.png");
-    tracePath = path.join(runDir, "trace.zip");
-    pageHtmlPath = path.join(runDir, "page.html");
-    responseHtmlPath = path.join(runDir, "response.html");
-    sourcesPath = path.join(runDir, "sources.json");
-    networkPath = path.join(runDir, "network.json");
-    consolePath = path.join(runDir, "console.json");
-
     page.on("console", (message) => {
+      if (!runDir) return;
       consoleEvents.push({
         type: message.type(),
         text: message.text(),
@@ -1823,15 +1916,19 @@ export async function runMonitor(config, options = {}) {
       }
 
       if (status === "success") {
-        flow = await providerAdapter.runPromptFlow({
-          page,
-          config: normalizedConfig,
-          networkEvents,
-          warnings,
-          promptReadyTimeoutMs,
-          extractResponse: extractForProvider,
-          organicAlreadySubmitted: true,
-        });
+        flow = await withOperationTimeout(
+          providerAdapter.runPromptFlow({
+            page,
+            config: normalizedConfig,
+            networkEvents,
+            warnings,
+            promptReadyTimeoutMs,
+            extractResponse: extractResponseAndCitations,
+            organicAlreadySubmitted: true,
+          }),
+          providerFlowTimeoutMs,
+          `${providerAdapter.slug} organic prompt flow`
+        );
       } else {
         flow = {
           status,
@@ -1842,8 +1939,19 @@ export async function runMonitor(config, options = {}) {
         };
       }
     } else {
-      console.log(`[openpeec-runner] navigating to provider: ${deepLinkUrl}`);
-      await page.goto(deepLinkUrl, { waitUntil, timeout: timeoutMs });
+      console.log(
+        `[openpeec-runner] navigating to provider: ${new URL(deepLinkUrl).hostname}`
+      );
+      const navigation = await withOperationTimeout(
+        page.goto(deepLinkUrl, { waitUntil, timeout: timeoutMs }),
+        timeoutMs + 5_000,
+        `Provider navigation to ${new URL(deepLinkUrl).hostname}`
+      );
+      if (navigation?.status() === 407) {
+        throw new Error(
+          "Proxy authentication failed. Check the worker credentials."
+        );
+      }
       await dismissInterstitials(page).catch(() => 0);
 
       if (normalizedConfig.assertions.waitForSelector) {
@@ -1855,29 +1963,55 @@ export async function runMonitor(config, options = {}) {
         );
       }
 
-      flow = await providerAdapter.runPromptFlow({
-        page,
-        config: normalizedConfig,
-        networkEvents,
-        warnings,
-        promptReadyTimeoutMs,
-        extractResponse: extractForProvider,
-      });
+      flow = await withOperationTimeout(
+        providerAdapter.runPromptFlow({
+          page,
+          config: normalizedConfig,
+          networkEvents,
+          warnings,
+          promptReadyTimeoutMs,
+          extractResponse: extractResponseAndCitations,
+        }),
+        providerFlowTimeoutMs,
+        `${providerAdapter.slug} prompt flow`
+      );
     }
 
     status = flow.status ?? status;
     summary = flow.summary ?? summary;
     fallbackUsed = Boolean(flow.fallbackUsed);
-    if (status !== "success") {
-      responseText = "";
-      responseSummary = summary;
-    }
-
     const promptSubmitted = Boolean(flow.promptSubmitted);
 
-    await page.waitForTimeout(normalizedConfig.timing.settleDelayMs);
-
-    const extracted = await extractForProvider(page, normalizedConfig);
+    // A redirect to a block page must not overwrite the provider's diagnosis
+    // with an extraction timeout or a failed URL assertion.
+    let extracted;
+    if (status === "success") {
+      // Only open the sources panel once, after polling has finished. Keep
+      // a stable answer if the page disappears during this optional step.
+      const extraction = page
+        .waitForTimeout(normalizedConfig.timing.settleDelayMs)
+        .then(() =>
+          withOperationTimeout(
+            extractForProvider(page, normalizedConfig),
+            60_000,
+            "Response extraction"
+          )
+        );
+      if (flow.stableAnswer?.responseText) {
+        const final = await extraction.catch(() => null);
+        extracted = final?.responseText ? final : flow.stableAnswer;
+        if (extracted === flow.stableAnswer) {
+          warnings.push(
+            "Final extraction failed. Saved the last stable answer and inline citations."
+          );
+          fallbackUsed = true;
+        }
+      } else {
+        extracted = await extraction;
+      }
+    } else {
+      extracted = { responseText: "", citations: [], finalUrl: page.url() };
+    }
     responseText = extracted.responseText;
     citations = extracted.citations;
     sourceArtifacts = extracted.sourceArtifacts ?? [];
@@ -1914,14 +2048,8 @@ export async function runMonitor(config, options = {}) {
       sourceArtifacts = [];
     }
 
-    if (status !== "success") {
-      responseText = "";
-      citations = [];
-      sourceArtifacts = [];
-      responseSummary ||= summary;
-    }
-
     if (
+      status === "success" &&
       normalizedConfig.assertions.titleIncludes &&
       !String(output.title ?? "").includes(
         normalizedConfig.assertions.titleIncludes
@@ -1933,6 +2061,7 @@ export async function runMonitor(config, options = {}) {
     }
 
     if (
+      status === "success" &&
       normalizedConfig.assertions.urlIncludes &&
       !String(output.finalUrl ?? "").includes(
         normalizedConfig.assertions.urlIncludes
@@ -1943,7 +2072,7 @@ export async function runMonitor(config, options = {}) {
       );
     }
 
-    if (normalizedConfig.prompt.text && !responseText) {
+    if (status === "success" && normalizedConfig.prompt.text && !responseText) {
       warnings.push(providerAdapter.noResponseWarning);
     }
 
@@ -1971,17 +2100,6 @@ export async function runMonitor(config, options = {}) {
       responseSummary = summary;
     }
 
-    if (status === "success") {
-      const metrics = computeAnalytics({ responseText, citations });
-      if (!responseSummary) {
-        responseSummary = metrics.responseSummary;
-      }
-      sourceCount = metrics.sourceCount;
-      visibilityScore = metrics.visibilityScore;
-      citationQualityScore = metrics.citationQualityScore;
-      averageCitationPosition = metrics.averageCitationPosition;
-    }
-
     const missingUsableAssistantResponse = warnings.some((warning) =>
       warning.startsWith("Response container not found after submit:")
     );
@@ -1994,7 +2112,8 @@ export async function runMonitor(config, options = {}) {
     if (
       status === "success" &&
       promptSubmitted &&
-      (missingUsableAssistantResponse || genericGuestShellResponse)
+      ((missingUsableAssistantResponse && !extracted.responseContainerFound) ||
+        genericGuestShellResponse)
     ) {
       status = "failed";
       fallbackUsed = true;
@@ -2015,115 +2134,121 @@ export async function runMonitor(config, options = {}) {
       responseSummary = summary;
     }
 
-    await writeText(pageHtmlPath, await page.content());
-    await writeText(responseHtmlPath, extracted.responseHtml ?? "");
-    await writeJson(sourcesPath, sourceArtifacts);
-    let responseScreenshotEvidencePath = null;
-    try {
-      responseScreenshotEvidencePath = await captureResponseScreenshot(
-        page,
-        normalizedConfig,
-        responseScreenshotPath
-      );
-    } catch (error) {
-      warnings.push(
-        `Response screenshot failed: ${
-          error instanceof Error ? error.message : "unknown error"
-        }`
-      );
-    }
-    await page.screenshot({ path: screenshotPath, fullPage: true });
-    evidencePath = responseScreenshotEvidencePath ?? screenshotPath;
-    output.screenshot = evidencePath;
-    output.citationsExtracted = citations.length;
-    output.sourcesRecorded = sourceArtifacts.length;
-    output.artifacts = {
-      runDir,
-      screenshot: screenshotPath,
-      responseScreenshot: responseScreenshotEvidencePath,
-      trace: tracePath,
-      video: null,
-      pageHtml: pageHtmlPath,
-      responseHtml: responseHtmlPath,
-      sources: sourcesPath,
-      network: networkPath,
-      console: consolePath,
-    };
-  } catch (error) {
-    status = "failed";
-    summary = error instanceof Error ? error.message : "Unknown runner error";
-    fallbackUsed = true;
-    warnings.push("Fell back to minimal run output due to extraction failure.");
-
-    if (page) {
-      try {
-        const artifactsDir = path.resolve(__dirname, "artifacts");
-        await fs.mkdir(artifactsDir, { recursive: true });
-        const screenshotPath = path.join(
-          artifactsDir,
-          `${sanitizeForFilename(normalizedConfig.runLabel)}-${startedAt}-fallback.png`
+    if (status === "success") {
+      const metrics = computeAnalytics({ responseText, citations });
+      responseSummary = metrics.responseSummary;
+      sourceCount = metrics.sourceCount;
+      visibilityScore = metrics.visibilityScore;
+      citationQualityScore = metrics.citationQualityScore;
+      averageCitationPosition = metrics.averageCitationPosition;
+      if (runDir) {
+        artifacts.responseHtml = await saveArtifact("Response HTML", () =>
+          writeText(
+            path.join(runDir, "response.html"),
+            extracted.responseHtml ?? ""
+          )
         );
-        await page.screenshot({ path: screenshotPath, fullPage: true });
-        evidencePath = screenshotPath;
-        if (pageHtmlPath) {
-          await writeText(pageHtmlPath, await page.content());
-        }
-        output = {
-          title: await page.title(),
-          finalUrl: page.url(),
-          screenshot: screenshotPath,
-          artifacts: {
-            runDir,
-            screenshot: screenshotPath,
-            trace: tracePath,
-            video: null,
-            pageHtml: pageHtmlPath,
-            responseHtml: responseHtmlPath,
-            sources: sourcesPath,
-            network: networkPath,
-            console: consolePath,
-          },
-        };
-      } catch {
-        // Intentionally swallow to keep fallback behavior non-fatal.
+        artifacts.sources = await saveArtifact("Source evidence", () =>
+          writeJson(path.join(runDir, "sources.json"), sourceArtifacts)
+        );
+        artifacts.responseScreenshot = await saveArtifact(
+          "Response screenshot",
+          () =>
+            captureResponseScreenshot(
+              page,
+              normalizedConfig,
+              path.join(runDir, "response.png")
+            )
+        );
       }
     }
+  } catch (error) {
+    summary = error instanceof Error ? error.message : "Unknown runner error";
+    if (/ERR_PROXY_AUTH|NS_ERROR_PROXY_AUTHENTICATION_FAILED/i.test(summary)) {
+      summary = "Proxy authentication failed. Check the worker credentials.";
+    } else if (
+      /ERR_(?:PROXY|TUNNEL)_CONNECTION_FAILED|NS_ERROR_(?:PROXY_CONNECTION_REFUSED|UNKNOWN_PROXY_HOST)/i.test(
+        summary
+      )
+    ) {
+      summary =
+        "Proxy connection failed. Check the configured endpoints and retry.";
+    }
+    status = /^Proxy (configuration error|authentication failed)/.test(summary)
+      ? "blocked"
+      : "failed";
+    fallbackUsed = true;
   } finally {
-    if (networkPath) {
-      await writeJson(networkPath, networkEvents);
+    if (page && runDir) {
+      artifacts.screenshot = await saveArtifact("Page screenshot", async () => {
+        const file = path.join(runDir, "page.png");
+        await page.screenshot({ path: file, fullPage: true, timeout: 15_000 });
+        return file;
+      });
+      evidencePath = artifacts.responseScreenshot ?? artifacts.screenshot;
+      artifacts.pageHtml = await saveArtifact("Page HTML", async () =>
+        writeText(path.join(runDir, "page.html"), await page.content())
+      );
+      artifacts.network = await saveArtifact("Network log", () =>
+        writeJson(path.join(runDir, "network.json"), networkEvents)
+      );
+      artifacts.console = await saveArtifact("Console log", () =>
+        writeJson(path.join(runDir, "console.json"), consoleEvents)
+      );
     }
-    if (consolePath) {
-      await writeJson(consolePath, consoleEvents);
-    }
-    if (context && tracePath) {
-      try {
-        await context.tracing.stop({ path: tracePath });
-      } catch {
-        // Ignore trace persistence failures to preserve the run result.
-      }
+    if (context && artifacts.trace) {
+      artifacts.trace = await saveArtifact("Trace persistence", async () => {
+        await context.tracing.stop({ path: artifacts.trace });
+        return artifacts.trace;
+      });
     }
     if (page) {
       const capturedVideo = pageVideo;
-      await page.close();
+      await bestEffortWithTimeout(
+        "Page cleanup",
+        10_000,
+        () => page.close(),
+        warnings
+      );
       if (capturedVideo) {
-        try {
-          videoPath = await capturedVideo.path();
-        } catch {
-          videoPath = null;
-        }
+        artifacts.video =
+          (await bestEffortWithTimeout(
+            "Video artifact persistence",
+            10_000,
+            () => capturedVideo.path(),
+            warnings
+          )) ?? null;
       }
     }
-    if (context) {
-      await persistStorageStateIfConfigured(
-        context,
-        normalizedConfig,
+    if (status === "success" && context && !authMaterial.storageState) {
+      await bestEffortWithTimeout(
+        "Storage state persistence",
+        10_000,
+        () =>
+          persistStorageStateIfConfigured(context, normalizedConfig, warnings),
         warnings
       );
     }
     if (browserSession && ownsBrowserSession) {
-      await browserSession.close();
+      await bestEffortWithTimeout(
+        "Browser cleanup",
+        15_000,
+        () => browserSession.close(),
+        warnings
+      );
     }
   }
+
+  if (status !== "success") {
+    responseText = "";
+    responseSummary = summary;
+    citations = [];
+    sourceArtifacts = [];
+  }
+  output.screenshot = evidencePath;
+  output.citationsExtracted = citations.length;
+  output.sourcesRecorded = sourceArtifacts.length;
+  if (runDir) output.artifacts = artifacts;
 
   const finishedAt = Date.now();
   const result = {
@@ -2151,10 +2276,6 @@ export async function runMonitor(config, options = {}) {
     averageCitationPosition,
     output,
   };
-
-  if (result.output?.artifacts) {
-    result.output.artifacts.video = videoPath;
-  }
 
   const ingest = await ingestRunIfRequested(
     normalizedConfig,

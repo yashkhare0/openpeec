@@ -9,6 +9,7 @@ import {
   MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
+  ChartNoAxesCombined,
 } from "lucide-react";
 
 import { ModeToggle } from "@/components/ModeToggle";
@@ -48,7 +49,7 @@ const pageItems: PageItem[] = [
 ];
 
 const navButtonClassName =
-  "h-9 justify-start rounded-lg border border-transparent px-3 text-sidebar-foreground/74 transition-colors hover:border-sidebar-border/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-[active=true]:border-sidebar-primary/30 data-[active=true]:bg-sidebar-primary/12 data-[active=true]:text-sidebar-primary data-[active=true]:shadow-none group-data-[collapsible=icon]:size-9! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:[&>span]:hidden";
+  "h-9 justify-start gap-2.5 rounded-lg px-3 text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-[active=true]:bg-sidebar-primary/10 data-[active=true]:text-sidebar-primary data-[active=true]:font-semibold group-data-[collapsible=icon]:size-9! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:[&>span]:hidden";
 
 function SidebarCollapseButton() {
   const { state, toggleSidebar, isMobile } = useSidebar();
@@ -84,20 +85,22 @@ export function AppSidebar({
   onPage: (page: PageKey) => void;
 } & React.ComponentProps<typeof Sidebar>) {
   return (
-    <Sidebar collapsible="icon" variant="inset" {...props}>
-      <SidebarHeader className="px-3 pt-3 pb-2">
+    <Sidebar collapsible="icon" {...props}>
+      <SidebarHeader className="px-3 group-data-[collapsible=icon]:px-1.5">
         <div className="flex items-center gap-2 group-data-[collapsible=icon]:justify-center">
           <SidebarMenu className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
             <SidebarMenuItem>
               <SidebarMenuButton
                 size="lg"
                 tooltip="Overview"
-                className="hover:bg-sidebar-accent h-10 rounded-xl px-2.5"
+                aria-label="OpenPeec overview"
+                className="hover:bg-sidebar-accent h-10 px-2"
                 onClick={() => startTransition(() => onPage("overview"))}
               >
-                <div className="bg-sidebar-primary/10 text-sidebar-primary border-sidebar-primary/25 flex size-8 shrink-0 items-center justify-center rounded-lg border">
-                  <OpenPeecMark className="size-5" />
-                </div>
+                <OpenPeecMark className="text-sidebar-primary size-7!" />
+                <span className="text-base font-semibold tracking-tight">
+                  OpenPeec
+                </span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>
@@ -107,8 +110,25 @@ export function AppSidebar({
 
       <SidebarSeparator className="mx-3" />
 
-      <SidebarContent className="px-3 py-2" data-tour="sidebar-nav">
+      <SidebarContent
+        className="px-3 py-2 group-data-[collapsible=icon]:px-1.5"
+        data-tour="sidebar-nav"
+      >
         <SidebarMenu className="gap-1">
+          {import.meta.env.DEV && (
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                asChild
+                tooltip="Growth"
+                className={navButtonClassName}
+              >
+                <a href="?page=growth">
+                  <ChartNoAxesCombined />
+                  <span>Growth</span>
+                </a>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
           {pageItems.map((item) => (
             <SidebarMenuItem key={item.key}>
               <SidebarMenuButton
@@ -127,7 +147,7 @@ export function AppSidebar({
 
       <SidebarSeparator className="mx-3" />
 
-      <SidebarFooter className="gap-2 px-3 pt-2 pb-3">
+      <SidebarFooter className="gap-2 px-3 pt-2 pb-3 group-data-[collapsible=icon]:px-1.5">
         <ModeToggle className={navButtonClassName} />
       </SidebarFooter>
     </Sidebar>

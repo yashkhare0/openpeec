@@ -3,9 +3,8 @@
 Use this runner to execute internal monitoring prompts against provider web clients and capture response visibility and citation quality signals per run.
 
 OpenPeec executes runnable provider web clients through provider-specific
-adapters. OpenAI/ChatGPT and Google AI Mode are active by default; other seeded
-providers stay inactive until their browser flows and extraction contracts are
-implemented.
+adapters. OpenAI/ChatGPT, Google AI Mode and Mistral Le Chat are active by default.
+Other seeded providers stay inactive until their browser flows are implemented.
 
 This is an operator tool for recurring checks, not a generic browser automation script. Every run should answer:
 
@@ -40,8 +39,8 @@ This is an operator tool for recurring checks, not a generic browser automation 
 2. **Prime the Camoufox session once** with `pnpm runner:capture-session -- --engine camoufox`: log in or complete whatever ChatGPT needs in the opened browser. This saves a Playwright storage-state file at `runner/camoufox.storage-state.json`.
 3. If a run is blocked, repeat the capture step and retry. For debugging only, set `"sessionMode": "guest"` in the monitor config to force a fresh browser context with no stored cookies.
 4. Run a monitoring check with `pnpm runner:prompt:example`, or queue prompts from the dashboard and process them with `pnpm runner:queue` or `pnpm runner:queue:once`. The dashboard can queue an explicit browser engine per run; use `pnpm runner:queue` for Camoufox/default runs and `pnpm runner:queue:nodriver` for nodriver-tagged runs.
-5. The queue worker claims one prompt run group at a time. Inside that group it starts one independent browser session per enabled provider and waits for all provider children to settle. Standalone `runner:monitor` commands are one-shot and close after the run.
-6. Review `runner/last-run.json` and the evidence bundle in `runner/artifacts/<run-label>-<timestamp>/`.
+5. The worker claims individual provider runs up to `worker.maxConcurrent`. Each runs in a separate browser session. The default queue configs go directly to the provider.
+6. Review the Runs page and the evidence bundle in `runner/artifacts/<run-label>-<timestamp>-<suffix>/`. Below 1 GiB of free space, Camoufox and Playwright skip evidence files and return the answer and citations with a warning.
 7. Inspect:
    `status`, `warnings`, `responseText`, `citations`, `visibilityScore`, `citationQualityScore`, `network.json`, `console.json`, `page.html`, `response.html`, `trace.zip`, and the recorded video.
 8. If you need ingestion, run with `--ingest` and set `VITE_CONVEX_URL`.
@@ -51,7 +50,7 @@ prompt jobs are picked up without manual worker startup.
 Queue runs use the configured browser engine and still capture screenshots,
 trace, DOM, network, console, and source artifacts. Camoufox does not support
 Playwright video recording through the remote Firefox server.
-The dashboard Providers page exposes the same Camoufox local session opener through the Vite-only `/local-provider-session/open` endpoint. That endpoint exists for local open-source development; it launches an interactive Camoufox window, saves `runner/camoufox.storage-state.json`, and does not automate account login or verification.
+The local Providers page can open a separate Camoufox session for ChatGPT, Mistral or Google AI Mode. Open **Session**, complete sign-in in the provider window, wait for the account page to load, then close it. Enable **Stored** on that provider before retrying a blocked run. Each provider has a separate local storage-state file. Guest sessions ignore saved login data. The latest run column reports actual collection status.
 
 `pnpm docker:dev` runs the same local stack through Compose: frontend, local
 Convex, the Camoufox queue worker, the Codex bridge, and the prompt curation
@@ -65,11 +64,25 @@ not fail later with a missing Camoufox package. The Docker Camoufox worker uses
 nodriver fixture service is kept behind the `verify` Compose profile and still
 runs through `pnpm docker:nodriver:fixture`.
 
+## Browser proxies
+
+Set `OPENPEEC_PROXY_URL` in the worker environment or an untracked `.env.local` file. For ordered failover, set `OPENPEEC_PROXY_URLS` instead. Use up to three comma-separated HTTP proxy URLs. Percent-encode special characters in credentials, including commas. Restart the worker after changing its environment. With no setting, existing browser networking is unchanged.
+
+```dotenv
+OPENPEEC_PROXY_URLS=http://user:password@primary.example:3128,http://backup.example:3128
+```
+
+Use trusted proxies on a protected network. Basic credentials go to the proxy over HTTP. Keep secrets out of the dashboard, browser config files and committed files. The settings apply to Camoufox and Playwright browser contexts, including session capture. Nodriver rejects this configuration. Convex traffic stays separate.
+
+For HTTPS targets the worker checks CONNECT to the provider host and port before opening the browser. Each check has a five-second deadline. A connection error or 5xx moves an endpoint behind healthy backups for one minute. A 407 or policy refusal stops the attempt. For plain HTTP targets only the first endpoint is used. A configured proxy failure never triggers a direct retry.
+
+In **Runs**, filter by **failed or blocked** and open the affected provider. Check the endpoint for connection failures, credentials for 407 errors and destination permissions for policy errors. Once corrected, retry the affected providers. Earlier attempts stay visible in history.
+
 ## Browser Engines
 
 `browser.engine` controls the runner browser:
 
-- `"camoufox"`: official Python Camoufox launched through its Playwright remote server. This is the default in `runner/example.monitor.json`. Stored sessions use `browser.storageStatePath`, not `browser.userDataDir`; grouped queue runs start independent provider sessions in parallel.
+- `"camoufox"`: official Python Camoufox launched through its Playwright remote server. This is the default in `runner/example.monitor.json`. Stored sessions use `browser.storageStatePath`.
 - `"playwright"`: regular Playwright Chromium. Stored sessions use `browser.userDataDir`, defaulting to `runner/profiles/chatgpt-chrome` for OpenAI.
 - `"nodriver"`: experimental Python nodriver adapter for local-only runner learning. It delegates from `runMonitor()` to `runner/nodriver-worker.py` and preserves the runner result/artifact contract for controlled fixtures. It is not used for Playwright e2e or as the default provider runner.
 
@@ -91,7 +104,7 @@ stable local Python 3.12 paths.
 
 `pnpm runner:stealth-smoke` records a local fingerprint probe under `runner/artifacts/`. Add `-- --detectors` to also visit public detector pages, or `-- --engine all` to compare regular Playwright and Camoufox in the same run.
 
-Captcha solving (Camoufox): `humanize` (already wired) adds human-like cursor motion that often suffices for low-friction Cloudflare/Turnstile interstitials. For the reCAPTCHA v2 "I'm not a robot" checkbox, the [Buster](https://github.com/dessant/buster) addon is loaded automatically — `pnpm dev` runs `pnpm runner:install-buster` as a `predev` hook (downloads the AMO-signed `.xpi` and unpacks it to `runner/addons/buster/`; idempotent based on the extracted `manifest.json`), and `runner/example.monitor.json` references it under `browser.camoufox.addons`. Camoufox requires the _extracted_ directory, not the raw `.xpi`. Re-fetch with `node runner/install-buster.mjs --force`. Buster only handles reCAPTCHA v2; it does not solve hCaptcha, Turnstile, or reCAPTCHA v3. If a path under `addons` is missing the runner logs a warning and continues without it.
+The default queue reports provider verification challenges as blocked. Review access in Providers before retrying. No challenge extension is required at startup.
 
 Nodriver fixture setup:
 
@@ -141,12 +154,7 @@ pnpm docker:nodriver:fixture
     "waitUntil": "domcontentloaded",
     "timeoutMs": 30000,
     "hopWaitUntil": "load",
-    "domainHops": [
-      { "url": "https://www.google.com/", "waitAfterMs": 6000 },
-      { "url": "https://en.wikipedia.org/wiki/Main_Page", "waitAfterMs": 5000 },
-      { "url": "https://github.com/", "waitAfterMs": 5000 },
-      { "googleSearch": "open source software", "waitAfterMs": 5000 }
-    ]
+    "domainHops": []
   },
   "prompt": {
     "text": "Prompt text to submit",
@@ -179,13 +187,13 @@ pnpm docker:nodriver:fixture
 }
 ```
 
-`sessionMode` defaults to `"stored"`. With Camoufox, stored mode reads `browser.storageStatePath` and defaults to `runner/camoufox.storage-state.json`. With regular Playwright, stored mode uses `browser.userDataDir` and defaults to `runner/profiles/chatgpt-chrome` for OpenAI if omitted. Provider `sessionJson` can add material using the same shape as `runner/example.auth-profile.json`, or a Playwright storage-state JSON.
+`sessionMode` defaults to `"stored"`. With Camoufox, stored mode reads `browser.storageStatePath`. Queued Camoufox runs use `runner/camoufox.storage-state.json` for OpenAI, `runner/mistral.storage-state.json` for Le Chat and `runner/google-ai-mode.storage-state.json` for Google AI Mode. With regular Playwright, stored mode uses `browser.userDataDir` and defaults to `runner/profiles/chatgpt-chrome` for OpenAI if omitted. Provider `sessionJson` can add material using the same shape as `runner/example.auth-profile.json`, or a Playwright storage-state JSON.
 The live ChatGPT page uses a visible `#prompt-textarea` contenteditable and a hidden fallback `textarea`; keep the contenteditable first in your selector order.
 OpenAI runs default to `navigation.submitStrategy: "type"`: the runner opens `https://chatgpt.com/`, waits for the composer, types the prompt, and submits it. To test the ChatGPT `?q={prompt}` deep link path explicitly, set `navigation.submitStrategy: "deeplink"` and `navigation.promptQueryParam: "q"`.
 The live ChatGPT response stream also renders temporary `request-placeholder` assistant nodes; exclude those from extraction or you will scrape an empty streaming shell instead of the completed answer.
 If selectors fail, a stored fallback profile is invalid, or ChatGPT markup shifts, the run still returns structured output with warnings.
 
-**Domain hops (default on):** before `navigation.url` (e.g. ChatGPT), the runner runs `navigation.domainHops` in the same tab. The queue build merges `deepLink` and `navigation` (later wins per key, but see below): if you put `domainHops` only on `deepLink` and the worker adds a minimal `navigation` (URL only), hops are still applied. Each step uses `navigation.hopWaitUntil` for `page.goto` (default **`load`**, not `domcontentloaded`). After the navigation, it waits for the **`load`** event, then optionally up to `timing.hopNetworkIdleMaxMs` for **`networkidle`** (default `0` = off, since many sites never go fully idle), then a minimum **post-load settle** `timing.postHopSettleMinMs` (default `2500` ms), then each hop’s **`waitAfterMs`** (extra time on the page). Google search steps wait for **load** on the results page the same way. Set `"domainHops": []` to skip. `timing.warmupGotoTimeoutMs` bounds each hop’s `goto` timeout (default `30000`).
+**Domain hops** are disabled in both queue examples. If you omit the field entirely, the legacy sequence runs before `navigation.url` in the same tab. The queue build merges `deepLink` and `navigation` (later wins per key, but see below): if you put `domainHops` only on `deepLink` and the worker adds a minimal `navigation` (URL only), hops are still applied. Each step uses `navigation.hopWaitUntil` for `page.goto` (default **`load`**, not `domcontentloaded`). After the navigation, it waits for the **`load`** event, then optionally up to `timing.hopNetworkIdleMaxMs` for **`networkidle`** (default `0` = off, since many sites never go fully idle), then a minimum **post-load settle** `timing.postHopSettleMinMs` (default `2500` ms), then each hop’s **`waitAfterMs`** (extra time on the page). Google search steps wait for **load** on the results page the same way. Set `"domainHops": []` to skip. `timing.warmupGotoTimeoutMs` bounds each hop’s `goto` timeout (default `30000`).
 
 ## Result Contract
 

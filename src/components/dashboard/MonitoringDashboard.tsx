@@ -37,6 +37,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -100,6 +107,7 @@ const DASHBOARD_PAGES: PageKey[] = [
   "sources",
 ];
 const DEFAULT_RANGE_DAYS = 7;
+const REPORT_RANGES = [7, 30, 90, 365];
 const PAGE_DESCRIPTIONS: Record<PageKey, string> = {
   overview:
     "Monitor AI visibility, source quality, and recent prompt activity across tracked entities.",
@@ -342,6 +350,7 @@ function titleCase(value: string): string {
 
 function parseDashboardUrlState(): {
   page: PageKey;
+  rangeDays: number;
   promptSearch: string;
   runStatusFilters: RunStatusFilterValue[];
   responseStatusFilters: ResponseStatusFilterValue[];
@@ -358,11 +367,15 @@ function parseDashboardUrlState(): {
 } {
   const params = new URLSearchParams(window.location.search);
   const pageValue = params.get("page");
-  const contextValue = params.get("context");
   const page = isPageKey(pageValue) ? pageValue : "overview";
+  const contextValue =
+    params.get("context") ??
+    (params.get("run") || params.get("group") ? page : null);
+  const days = Number(params.get("days"));
 
   return {
     page,
+    rangeDays: REPORT_RANGES.includes(days) ? days : DEFAULT_RANGE_DAYS,
     promptSearch: params.get("search")?.trim() || "",
     runStatusFilters: readFilterValues(
       params,
@@ -404,6 +417,7 @@ function parseDashboardUrlState(): {
 
 function writeDashboardUrlState(state: {
   page: PageKey;
+  rangeDays: number;
   promptSearch: string;
   runStatusFilters: RunStatusFilterValue[];
   responseStatusFilters: ResponseStatusFilterValue[];
@@ -421,6 +435,9 @@ function writeDashboardUrlState(state: {
   const params = new URLSearchParams();
   if (state.page !== "overview") {
     params.set("page", state.page);
+  }
+  if (state.rangeDays !== DEFAULT_RANGE_DAYS) {
+    params.set("days", String(state.rangeDays));
   }
   if (state.promptSearch) {
     params.set("search", state.promptSearch);
@@ -490,6 +507,7 @@ function useLastDefinedValue<T>(value: T | undefined, scopeKey: string) {
 export function MonitoringDashboard() {
   const initialUrlState = useMemo(() => parseDashboardUrlState(), []);
   const [page, setPage] = useState<PageKey>(initialUrlState.page);
+  const [rangeDays, setRangeDays] = useState(initialUrlState.rangeDays);
   const [promptSearch, setPromptSearch] = useState(
     initialUrlState.promptSearch
   );
@@ -584,14 +602,12 @@ export function MonitoringDashboard() {
   const showingSourcesList = isSourcesPage && !showingSourceDetail;
   const showingEntityDetail = isEntitiesPage && selectedEntityId !== null;
   const showingEntitiesList = isEntitiesPage && !showingEntityDetail;
-  const showingListScreen =
+  const showHeaderSearch =
     showingEntitiesList ||
-    showingPromptsList ||
     showingRunsList ||
     showingResponsesList ||
     isProvidersPage ||
     showingSourcesList;
-  const shouldLoadRunsList = isOverviewPage || showingResponsesList;
 
   const ensureProvidersSeeded = useMutation(
     api.analytics.ensureProvidersSeeded
@@ -612,6 +628,10 @@ export function MonitoringDashboard() {
   const queueEntityPromptGeneration = useMutation(
     api.analytics.queueEntityPromptGeneration
   );
+  const retryAnalysis = useMutation(api.analytics.retryRunMentionAnalysis);
+  const handleAnalyze = async (runId: Id<"promptRuns">) => {
+    await retryAnalysis({ runId });
+  };
   const retryPromptRun = useMutation(api.analytics.retryPromptRun);
   const cancelPromptRun = useMutation(api.analytics.cancelPromptRun);
   const deletePromptRun = useMutation(api.analytics.deletePromptRun);
@@ -629,7 +649,7 @@ export function MonitoringDashboard() {
 
   const overview = useQuery(
     api.analytics.getOverview,
-    isOverviewPage ? { rangeDays: DEFAULT_RANGE_DAYS } : "skip"
+    isOverviewPage ? { rangeDays } : "skip"
   );
   const providers = useQuery(api.analytics.listProviders, {});
   const promptAnalytics = useQuery(
@@ -637,7 +657,7 @@ export function MonitoringDashboard() {
     showingPromptsList
       ? {}
       : showingEntityDetail && selectedEntityId
-        ? { entityId: selectedEntityId, rangeDays: DEFAULT_RANGE_DAYS }
+        ? { entityId: selectedEntityId, rangeDays }
         : "skip"
   );
   const promptGroups = useQuery(
@@ -646,16 +666,12 @@ export function MonitoringDashboard() {
   );
   const entityVisibility = useQuery(
     api.analytics.listEntityVisibility,
-    isEntitiesPage ? { rangeDays: DEFAULT_RANGE_DAYS, limit: 80 } : "skip"
+    isEntitiesPage ? { rangeDays, limit: 80 } : "skip"
   );
   const queueStatus = useQuery(api.analytics.getQueueStatus, {});
   const runs = useQuery(
     api.analytics.listPromptRuns,
-    shouldLoadRunsList
-      ? {
-          limit: isOverviewPage ? 4 : 200,
-        }
-      : "skip"
+    showingResponsesList ? { limit: 200 } : "skip"
   );
   const runGroups = useQuery(
     api.analytics.listRunGroups,
@@ -669,7 +685,7 @@ export function MonitoringDashboard() {
     api.analytics.listSources,
     isOverviewPage || isSourcesPage
       ? {
-          rangeDays: DEFAULT_RANGE_DAYS,
+          rangeDays,
           limit: isOverviewPage ? 8 : 80,
         }
       : "skip"
@@ -677,7 +693,7 @@ export function MonitoringDashboard() {
   const promptAnalysis = useQuery(
     api.analytics.getPromptAnalysis,
     promptView === "prompt" && selectedPromptId
-      ? { promptId: selectedPromptId, rangeDays: DEFAULT_RANGE_DAYS }
+      ? { promptId: selectedPromptId, rangeDays }
       : "skip"
   );
   const entities = useQuery(
@@ -695,7 +711,7 @@ export function MonitoringDashboard() {
   const promptAnalyticsScopeKey = showingPromptsList
     ? "prompts:list"
     : showingEntityDetail && selectedEntityId
-      ? `entities:${String(selectedEntityId)}:prompts`
+      ? `entities:${String(selectedEntityId)}:prompts:${rangeDays}`
       : "skip";
   const stablePromptAnalytics = useLastDefinedValue(
     promptAnalytics,
@@ -703,12 +719,14 @@ export function MonitoringDashboard() {
   );
   const stableEntityVisibility = useLastDefinedValue(
     entityVisibility,
-    isEntitiesPage ? "entities" : "skip"
+    isEntitiesPage ? `entities:${rangeDays}` : "skip"
   );
 
   const overviewLoading =
     isOverviewPage &&
-    (overview === undefined || sources === undefined || runs === undefined);
+    (overview === undefined ||
+      sources === undefined ||
+      queueStatus === undefined);
   const entitiesPageLoading =
     isEntitiesPage && stableEntityVisibility === undefined;
   const promptsPageLoading =
@@ -770,6 +788,7 @@ export function MonitoringDashboard() {
     const handlePopState = () => {
       const next = parseDashboardUrlState();
       setPage(next.page);
+      setRangeDays(next.rangeDays);
       setPromptSearch(next.promptSearch);
       setRunStatusFilters(next.runStatusFilters);
       setResponseStatusFilters(next.responseStatusFilters);
@@ -795,6 +814,7 @@ export function MonitoringDashboard() {
   useEffect(() => {
     writeDashboardUrlState({
       page,
+      rangeDays,
       promptSearch,
       runStatusFilters,
       responseStatusFilters,
@@ -811,6 +831,7 @@ export function MonitoringDashboard() {
     });
   }, [
     page,
+    rangeDays,
     promptSearch,
     runStatusFilters,
     responseStatusFilters,
@@ -858,6 +879,7 @@ export function MonitoringDashboard() {
 
   const queueStatusHydratedRef = useRef(false);
   const lastFinishedRunIdRef = useRef<Id<"promptRuns"> | null>(null);
+  const latestFinishTimeRef = useRef(0);
   const previousActiveQueueCountRef = useRef(0);
   const queueToastIdRef = useRef<string | number | null>(null);
 
@@ -871,6 +893,8 @@ export function MonitoringDashboard() {
     if (!queueStatusHydratedRef.current) {
       queueStatusHydratedRef.current = true;
       lastFinishedRunIdRef.current = latestFinishedRunId;
+      latestFinishTimeRef.current =
+        queueStatus.latestFinishedRun?.finishedAt ?? 0;
       previousActiveQueueCountRef.current = activeQueueCount;
       return;
     }
@@ -891,6 +915,8 @@ export function MonitoringDashboard() {
     if (
       latestFinishedRunId &&
       latestFinishedRunId !== lastFinishedRunIdRef.current &&
+      (queueStatus.latestFinishedRun?.finishedAt ?? 0) >=
+        latestFinishTimeRef.current &&
       previousActiveQueueCountRef.current > 0
     ) {
       const label = queueStatus.latestFinishedRun?.runLabel ?? "Run";
@@ -906,6 +932,10 @@ export function MonitoringDashboard() {
     }
 
     lastFinishedRunIdRef.current = latestFinishedRunId;
+    latestFinishTimeRef.current = Math.max(
+      latestFinishTimeRef.current,
+      queueStatus.latestFinishedRun?.finishedAt ?? 0
+    );
     previousActiveQueueCountRef.current = activeQueueCount;
   }, [queueStatus]);
 
@@ -913,7 +943,7 @@ export function MonitoringDashboard() {
     if (!overview) return [];
     return overview.trendSeries.map((item) => ({
       label: formatDay(item.day),
-      citation: item.citationQuality ?? 0,
+      citation: item.citationQuality,
       coverage: clamp(
         (item.runCount / Math.max(overview.kpis.totalRuns, 1)) * 100,
         0,
@@ -1075,6 +1105,7 @@ export function MonitoringDashboard() {
   );
 
   const navigatePage = (nextPage: PageKey) => {
+    if (page !== nextPage) setPromptSearch("");
     setPage(nextPage);
     setPromptCreateOpen(false);
     setPromptEditOpen(false);
@@ -1209,15 +1240,58 @@ export function MonitoringDashboard() {
     return await createTrackedEntityWithPromptGeneration(args);
   };
 
-  const handleRetryRun = async (runId: Id<"promptRuns">) => {
-    const result = await retryPromptRun({ runId });
-    toast.success("Run requeued.", {
-      description: `Queued ${String(result.runId)}.`,
-    });
+  const openRuns = (filters: RunStatusFilterValue[] = []) => {
+    setPromptSearch("");
+    setRunStatusFilters(filters);
+    navigatePage("runs");
   };
 
+  const handleRetryRuns = async (runIds: Array<Id<"promptRuns">>) => {
+    const results = await Promise.allSettled(
+      runIds.map((runId) => retryPromptRun({ runId }))
+    );
+    const queued = results.flatMap((result) =>
+      result.status === "fulfilled" ? [result.value.runId] : []
+    );
+    const failure = results.find((result) => result.status === "rejected");
+    if (queued.length === 0) {
+      toast.error("Couldn’t queue the retry.", {
+        description: errorMessage(failure?.reason),
+      });
+      return;
+    }
+
+    const notify = failure ? toast.warning : toast.success;
+    notify(
+      failure
+        ? `${queued.length} of ${results.length} retries queued.`
+        : queued.length === 1
+          ? "Retry queued."
+          : `${queued.length} retries queued.`,
+      {
+        description: failure ? errorMessage(failure.reason) : undefined,
+        action:
+          queued.length === 1
+            ? {
+                label: "View retry",
+                onClick: () => openGlobalRunDetail("runs", queued[0]),
+              }
+            : { label: "View runs", onClick: () => openRuns() },
+      }
+    );
+  };
+
+  const handleRetryRun = (runId: Id<"promptRuns">) => handleRetryRuns([runId]);
+
   const handleCancelRuns = async (runIds: Array<Id<"promptRuns">>) => {
-    await Promise.all(runIds.map((runId) => cancelPromptRun({ runId })));
+    try {
+      await Promise.all(runIds.map((runId) => cancelPromptRun({ runId })));
+    } catch (error) {
+      toast.error("Couldn’t cancel every selected run.", {
+        description: errorMessage(error),
+      });
+      return;
+    }
     toast.success(
       runIds.length === 1
         ? "Run cancelled."
@@ -1230,7 +1304,14 @@ export function MonitoringDashboard() {
   };
 
   const handleDeleteRuns = async (runIds: Array<Id<"promptRuns">>) => {
-    await Promise.all(runIds.map((runId) => deletePromptRun({ runId })));
+    try {
+      await Promise.all(runIds.map((runId) => deletePromptRun({ runId })));
+    } catch (error) {
+      toast.error("Couldn’t delete every selected run.", {
+        description: errorMessage(error),
+      });
+      return;
+    }
     toast.success(
       runIds.length === 1
         ? "Queued run deleted."
@@ -1608,11 +1689,37 @@ export function MonitoringDashboard() {
         <AppSidebar page={page} onPage={navigatePage} />
         <SidebarInset className="min-w-0">
           <SiteHeader
-            searchValue={showingListScreen ? promptSearch : undefined}
-            onSearchValue={showingListScreen ? setPromptSearch : undefined}
+            searchValue={showHeaderSearch ? promptSearch : undefined}
+            onSearchValue={showHeaderSearch ? setPromptSearch : undefined}
             searchPlaceholder={headerSearchPlaceholder}
             searchLabel={headerSearchLabel}
-            action={headerAction}
+            action={
+              isOverviewPage ||
+              isEntitiesPage ||
+              isSourcesPage ||
+              (isPromptsPage && promptView === "prompt") ? (
+                <>
+                  <Select
+                    value={String(rangeDays)}
+                    onValueChange={(value) => setRangeDays(Number(value))}
+                  >
+                    <SelectTrigger aria-label="Reporting period" size="sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {REPORT_RANGES.map((days) => (
+                        <SelectItem key={days} value={String(days)}>
+                          Last {days} days
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {headerAction}
+                </>
+              ) : (
+                headerAction
+              )
+            }
             breadcrumbs={breadcrumbs}
           />
 
@@ -1701,6 +1808,12 @@ export function MonitoringDashboard() {
                 overview={overview}
                 sources={sources?.items ?? []}
                 recentRuns={recentRuns}
+                activeRunCount={
+                  (queueStatus?.queuedCount ?? 0) +
+                  (queueStatus?.runningCount ?? 0)
+                }
+                onOpenRuns={openRuns}
+                onOpenPrompts={() => navigatePage("prompts")}
                 onOpenRun={(runId) =>
                   openGlobalRunDetail("runs", runId as Id<"promptRuns">)
                 }
@@ -1748,6 +1861,8 @@ export function MonitoringDashboard() {
                 {promptView === "list" ? (
                   <PromptsPage
                     loading={promptsPageLoading}
+                    searchValue={promptSearch}
+                    onSearchValue={setPromptSearch}
                     rows={promptRows}
                     promptGroups={promptGroups ?? []}
                     entities={entities ?? []}
@@ -1779,6 +1894,7 @@ export function MonitoringDashboard() {
                     loading={runDetailLoading}
                     runDetail={runDetail}
                     onRetryRun={handleRetryRun}
+                    onAnalyze={handleAnalyze}
                     onCancelRun={handleCancelRun}
                     onDeleteRun={handleDeleteRun}
                   />
@@ -1791,6 +1907,7 @@ export function MonitoringDashboard() {
                 <RunGroupDetailPage
                   loading={runGroupDetailLoading}
                   runGroupDetail={runGroupDetail}
+                  onRetryRuns={handleRetryRuns}
                   onOpenRun={(runId) => openGlobalRunDetail("runs", runId)}
                   onOpenSourcesForPrompt={openSourcesForPrompt}
                 />
@@ -1799,6 +1916,7 @@ export function MonitoringDashboard() {
                   loading={runDetailLoading}
                   runDetail={runDetail}
                   onRetryRun={handleRetryRun}
+                  onAnalyze={handleAnalyze}
                   onCancelRun={handleCancelRun}
                   onDeleteRun={handleDeleteRun}
                   onOpenPrompt={
@@ -1818,6 +1936,8 @@ export function MonitoringDashboard() {
                   onOpenRun={(runId) => openGlobalRunDetail("runs", runId)}
                   onOpenRunGroup={openRunGroup}
                   onOpenPrompt={openPrompt}
+                  onOpenPrompts={() => navigatePage("prompts")}
+                  onRetryRuns={handleRetryRuns}
                   onCancelRuns={handleCancelRuns}
                   onDeleteRuns={handleDeleteRuns}
                 />
@@ -1830,6 +1950,7 @@ export function MonitoringDashboard() {
                   loading={runDetailLoading}
                   runDetail={runDetail}
                   onRetryRun={handleRetryRun}
+                  onAnalyze={handleAnalyze}
                   onCancelRun={handleCancelRun}
                   onDeleteRun={handleDeleteRun}
                   onOpenPrompt={
@@ -1909,7 +2030,7 @@ function mapKpis(
   if (!overview) return [];
   return [
     {
-      label: "Captured runs",
+      label: "Finished runs",
       value: String(overview.kpis.totalRuns),
       delta:
         overview.recentRuns[0] !== undefined

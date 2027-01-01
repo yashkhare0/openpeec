@@ -252,8 +252,8 @@ function promptOpportunityFor(
   ) {
     return {
       prompt,
-      label: "Low visibility",
-      detail: `${formatScore(prompt.latestVisibility)} visibility score.`,
+      label: "Low answer depth",
+      detail: `${formatScore(prompt.latestVisibility)} based on answer length, citations and distinct sources.`,
       rank: 90 + priorityRank,
     };
   }
@@ -508,9 +508,9 @@ export function EntityDetailPage({
   }
 
   const primaryDomain = entity.ownedDomains[0];
-  const aliasesAndDomains = [...entity.aliases, ...entity.ownedDomains].join(
-    ", "
-  );
+  const aliasesAndDomains = [
+    ...new Set([...entity.aliases, ...entity.ownedDomains]),
+  ].join(", ");
   const promptCoverage = `${entity.promptGroupCount} groups / ${entity.promptCount} prompts`;
   const mentionCoverage = `${entity.mentionCount} / ${entity.citationCount}`;
 
@@ -589,12 +589,12 @@ export function EntityDetailPage({
               <Fact label="Responses" value={String(entity.responseCount)} />
               <Fact label="Mentions / citations" value={mentionCoverage} />
               <Fact
-                label="Visibility"
-                value={formatScore(entity.averageVisibility)}
+                label="Responses mentioning this entity"
+                value={String(entity.mentionedResponseCount)}
               />
               <Fact
-                label="Citation quality"
-                value={formatScore(entity.averageCitationQuality)}
+                label="Owned citations"
+                value={String(entity.ownedCitationCount)}
               />
               <Fact label="Aliases">{aliasesAndDomains || "-"}</Fact>
             </div>
@@ -769,7 +769,7 @@ function EntityPromptsCard({
               <Fact label="Responses" value={String(stats.responseCount)} />
               <Fact label="Needs runs" value={String(stats.noRecentRunCount)} />
               <Fact
-                label="Avg visibility"
+                label="Avg answer depth"
                 value={formatScore(stats.averageVisibility)}
               />
               <Fact
@@ -916,7 +916,7 @@ function EntityPromptsCard({
                         <TableCell>
                           <div className="grid grid-cols-2 gap-2 text-xs">
                             <MiniMetric
-                              label="Vis"
+                              label="Depth"
                               value={formatScore(prompt.latestVisibility)}
                               valueClassName={scoreTone(
                                 prompt.latestVisibility

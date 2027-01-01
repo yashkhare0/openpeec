@@ -38,8 +38,7 @@ const SOLID_BG: Record<StatusTone, string> = {
 
 const SUBTLE_BG: Record<StatusTone, string> = {
   success: "bg-success/10 text-success border-success/20 dark:text-success",
-  warning:
-    "bg-warning/15 text-warning-foreground border-warning/25 dark:text-warning",
+  warning: "bg-warning-subtle text-warning border-warning/25",
   danger:
     "bg-destructive/10 text-destructive border-destructive/20 dark:text-destructive",
   info: "bg-info/10 text-info border-info/20 dark:text-info",

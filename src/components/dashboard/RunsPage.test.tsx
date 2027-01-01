@@ -59,6 +59,95 @@ function renderRunsPage(props: Partial<ComponentProps<typeof RunsPage>> = {}) {
 }
 
 describe("RunsPage", () => {
+  it("links an earlier failure to its active retry without offering another retry", async () => {
+    const user = userEvent.setup();
+    const original = { ...baseGroup.providers[0], status: "failed" };
+    const retry = {
+      ...original,
+      runId: "run_2" as Id<"promptRuns">,
+      retryOfRunId: original.runId,
+      attempt: 2,
+      status: "queued",
+    };
+    const onOpenRun = vi.fn();
+    renderRunsPage({
+      groups: [
+        { ...baseGroup, id: "retry", status: "queued", providers: [retry] },
+        { ...baseGroup, status: "failed", providers: [original] },
+      ],
+      onOpenRun,
+      onRetryRuns: vi.fn(),
+    });
+    expect(screen.getByText("OpenAI · Attempt 2")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Retry OpenAI/ })).toBeNull();
+    await user.click(screen.getByText("OpenAI · Retry queued"));
+    expect(onOpenRun).toHaveBeenCalledWith(retry.runId);
+  });
+
+  it("finds failures during an active run and retries just the failed and blocked providers", async () => {
+    const user = userEvent.setup();
+    const onRetryRuns = vi.fn().mockResolvedValue(undefined);
+    const onStatusFiltersChange = vi.fn();
+    const onOpenRunGroup = vi.fn();
+    const provider = baseGroup.providers[0];
+    renderRunsPage({
+      groups: [
+        {
+          ...baseGroup,
+          status: "running",
+          providers: [
+            provider,
+            {
+              ...provider,
+              runId: "run_2" as Id<"promptRuns">,
+              providerName: "Gemini",
+              status: "running",
+            },
+            {
+              ...provider,
+              runId: "run_3" as Id<"promptRuns">,
+              providerName: "Mistral",
+              status: "failed",
+              responseSummary: "Proxy authentication failed",
+            },
+            {
+              ...provider,
+              runId: "run_4" as Id<"promptRuns">,
+              providerName: "Google",
+              status: "blocked",
+            },
+          ],
+        },
+      ],
+      statusFilters: ["blocked"],
+      onRetryRuns,
+      onStatusFiltersChange,
+      onOpenRunGroup,
+    });
+
+    expect(screen.getByText("1 of 4 responses captured")).toBeTruthy();
+    expect(
+      screen.getByText("Mistral · Proxy authentication failed")
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "2 failed or blocked" })
+    );
+    expect(onStatusFiltersChange).toHaveBeenCalledWith(["failed", "blocked"]);
+    await user.click(
+      screen.getByRole("button", { name: /retry mistral, google/i })
+    );
+    expect(onRetryRuns).toHaveBeenCalledWith(["run_3", "run_4"]);
+    expect(onOpenRunGroup).not.toHaveBeenCalled();
+  });
+
+  it("offers a route to prompts before the first run", async () => {
+    const user = userEvent.setup();
+    const onOpenPrompts = vi.fn();
+    renderRunsPage({ groups: [], onOpenPrompts });
+    await user.click(screen.getByRole("button", { name: "Open prompts" }));
+    expect(onOpenPrompts).toHaveBeenCalledOnce();
+  });
+
   it("shows one compact provider status summary on grouped runs", async () => {
     const user = userEvent.setup();
 
@@ -213,6 +302,8 @@ describe("RunsPage", () => {
         name: /best ai visibility tools/i,
       })
     );
+    await user.keyboard("{Enter}");
+    expect(onOpenPrompt).toHaveBeenCalledTimes(2);
     expect(onOpenPrompt).toHaveBeenCalledWith("prompt_1");
     expect(onOpenRunGroup).toHaveBeenCalledTimes(1);
 

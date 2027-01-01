@@ -54,8 +54,8 @@ export function KpiCards({
 
 function kpiDefinition(label: string) {
   switch (label) {
-    case "Captured runs":
-      return "Terminal runs in this range.";
+    case "Finished runs":
+      return "Successful, failed and blocked provider runs in this range.";
     case "Citation quality":
       return "Average citation quality for successful responses.";
     case "Source coverage":

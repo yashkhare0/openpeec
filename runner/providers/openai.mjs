@@ -8,6 +8,10 @@ import { dismissInterstitials } from "../interstitial-handler.mjs";
 
 export const OPENAI_PROVIDER = "openai";
 
+const assistantSelector =
+  "[data-message-author-role='assistant']:not([data-message-id*='request-placeholder']):last-of-type, " +
+  "[data-message-role='assistant']:not([data-conversation-recovery]) [data-assistant-markdown-root]";
+
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
@@ -64,6 +68,7 @@ export function getAccessBlockerReason(title, responseText, options = {}) {
   }
 
   const antiBot = detectAntiBotBlock({
+    promptVisible: options.promptVisible,
     statusCode: options.statusCode,
     html: options.html,
     title,
@@ -132,6 +137,7 @@ export function classifyChatGptPageState({
   networkEvents = [],
 }) {
   const blockerReason = getAccessBlockerReason(title, bodyText, {
+    promptVisible,
     html,
     statusCode,
     url,
@@ -144,12 +150,17 @@ export function classifyChatGptPageState({
   }
 
   const normalizedBody = normalizeText(bodyText).toLowerCase();
-  const normalizedUrl = normalizeText(url).toLowerCase();
+  const loginRoute = /^https?:\/\/[^/]+\/auth\/login(?:[/?#]|$)/i.test(
+    normalizeText(url)
+  );
+  // Guest conversations have permanent Log in and Sign up buttons. A
+  // buyer asking how to "get started" is not evidence of a login screen.
   const loginWallVisible =
-    normalizedBody.includes("get started") &&
+    !promptVisible &&
+    /^\s*get started\s*$/im.test(bodyText ?? "") &&
     normalizedBody.includes("log in") &&
     normalizedBody.includes("sign up");
-  if (normalizedUrl.includes("/auth/login") || loginWallVisible) {
+  if (loginRoute || loginWallVisible) {
     return {
       state: "blocked",
       reason:
@@ -341,7 +352,7 @@ async function waitForAssistantResponse(page, config, networkEvents) {
   const deadline = Date.now() + timeoutMs;
   const response = page
     .locator(config.extraction.responseContainerSelector)
-    .first();
+    .last();
   let dismissedLoggedOutUpsell = false;
 
   while (Date.now() < deadline) {
@@ -475,6 +486,7 @@ export async function runOpenAiPromptFlow({
   let fallbackUsed = false;
   let promptSubmitted = false;
   let responseStarted = false;
+  let stableAnswer;
   let loggedOutUpsellDismissed = false;
 
   const noteLoggedOutUpsellDismissal = (dismissed) => {
@@ -652,6 +664,8 @@ export async function runOpenAiPromptFlow({
     noteLoggedOutUpsellDismissal(stableResponse.dismissedLoggedOutUpsell);
     if (!stableResponse.ok) {
       warnings.push(stableResponse.reason);
+    } else {
+      stableAnswer = stableResponse.extracted;
     }
   }
 
@@ -664,6 +678,7 @@ export async function runOpenAiPromptFlow({
     fallbackUsed,
     promptSubmitted,
     responseStarted,
+    stableAnswer,
   };
 }
 
@@ -749,10 +764,8 @@ export const openaiProvider = {
       clearExisting: true,
     },
     extraction: {
-      responseContainerSelector:
-        "[data-message-author-role='assistant']:not([data-message-id*='request-placeholder']):last-of-type",
-      responseTextSelector:
-        "[data-message-author-role='assistant']:not([data-message-id*='request-placeholder']):last-of-type",
+      responseContainerSelector: assistantSelector,
+      responseTextSelector: assistantSelector,
       citationLinkSelector: "a[href]",
       maxCitations: 20,
     },

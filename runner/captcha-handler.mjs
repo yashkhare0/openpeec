@@ -88,16 +88,35 @@ export async function solveGoogleSorryCaptcha(page, options = {}) {
   );
   const startedAt = Date.now();
 
-  // Find the reCAPTCHA iframe ("I'm not a robot" anchor frame).
-  const anchorFrame = page
-    .frames()
-    .find((frame) => /\/recaptcha\/api2\/anchor/i.test(frame.url()));
+  // The reCAPTCHA anchor iframe is injected asynchronously after Google's
+  // bot-wall body becomes visible. Poll for it instead of doing a single
+  // lookup — otherwise we race the iframe load and falsely conclude Buster
+  // is missing. Cap the wait at ~15s or 1/3 of total budget, whichever is
+  // smaller, so we still leave time for Buster to solve once it is found.
+  const anchorWaitBudgetMs = Math.min(
+    15_000,
+    Math.max(5_000, Math.floor(totalTimeoutMs / 3))
+  );
+  const anchorDeadline = Date.now() + anchorWaitBudgetMs;
+  let anchorFrame = null;
+  while (Date.now() < anchorDeadline) {
+    anchorFrame = page
+      .frames()
+      .find((frame) => /\/recaptcha\/api2\/anchor/i.test(frame.url()));
+    if (anchorFrame) {
+      break;
+    }
+    await page.waitForTimeout(500);
+  }
   if (!anchorFrame) {
+    // Distinguish "no challenge iframe served" (Google blocked with a static
+    // page, or this isn't a reCAPTCHA challenge at all) from "Buster failed
+    // to load" — the previous error message conflated the two and sent users
+    // chasing the addon when the page never had an anchor frame to begin with.
     return {
       handled: true,
       solved: false,
-      reason:
-        "no reCAPTCHA anchor iframe found — Buster addon may not be loaded",
+      reason: `no reCAPTCHA anchor iframe appeared within ${anchorWaitBudgetMs}ms (page may not be serving a reCAPTCHA challenge, or the Buster addon may not be loaded)`,
     };
   }
 

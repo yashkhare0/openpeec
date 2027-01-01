@@ -15,7 +15,9 @@ import {
   normalizeExtractedPayload,
   normalizeRunnerConfig,
   parseSessionJsonMaterial,
+  resolveProviderFlowTimeoutMs,
   runMonitor,
+  withOperationTimeout,
 } from "../runner/run-monitor.mjs";
 import {
   browserEngineRunnerName,
@@ -27,7 +29,11 @@ import {
   NODRIVER_FIXTURE_CITATIONS,
   NODRIVER_FIXTURE_RESPONSE_TEXT,
 } from "../runner/nodriver-fixture-contract.mjs";
-import { extractGoogleAiModeResponse } from "../runner/providers/google-ai-mode.mjs";
+import {
+  extractGoogleAiModeResponse,
+  waitForGoogleAiModeResponse,
+} from "../runner/providers/google-ai-mode.mjs";
+import { runMistralPromptFlow } from "../runner/providers/mistral.mjs";
 import {
   detectAntiBotBlock,
   detectAntiBotNetworkBlock,
@@ -155,6 +161,18 @@ describe("isOpenAiGenerationErrorResponse", () => {
 });
 
 describe("classifyChatGptPageState", () => {
+  it("recognizes a minimal composer while respecting an explicit block", () => {
+    const snapshot = {
+      title: "ChatGPT",
+      promptVisible: true,
+      bodyText: "Prompt Send",
+      html: "<html><body><textarea></textarea><script>init()</script></body></html>",
+    };
+    expect(classifyChatGptPageState(snapshot).state).toBe("ready");
+    expect(
+      classifyChatGptPageState({ ...snapshot, statusCode: 429 }).state
+    ).toBe("blocked");
+  });
   it("treats repeated critical 403s as a blocked guest session", () => {
     expect(
       classifyChatGptPageState({
@@ -204,6 +222,17 @@ describe("classifyChatGptPageState", () => {
         networkEvents: [],
       }).state
     ).toBe("ready");
+  });
+
+  it("keeps a guest answer about getting started when login links are visible", () => {
+    const state = classifyChatGptPageState({
+      url: "https://chatgpt.com/",
+      title: "ChatGPT",
+      bodyText:
+        "Log in\nSign up for free\nHelp new users get started.\nGet started",
+      promptVisible: true,
+    });
+    expect(state.state).toBe("ready");
   });
 
   it("treats the login wall as blocked with a session action", () => {
@@ -256,6 +285,64 @@ describe("classifyChatGptPageState", () => {
 });
 
 describe("extractResponseAndCitations", () => {
+  it("extracts a mobile ChatGPT answer without the empty recovery rows or login controls", async () => {
+    const dom = new JSDOM(
+      `<main><ol data-conversation-transcript>
+      <li data-message-role="user">User question</li>
+      <li data-message-role="assistant"><div data-assistant-markdown-root>Answer<a href="https://example.com/"></a></div></li>
+      <li data-message-role="assistant" data-conversation-recovery><div data-assistant-markdown-root>Retry</div></li>
+    </ol><button>Log in</button></main>`,
+      { url: "https://chatgpt.com/" }
+    );
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("window", dom.window);
+    try {
+      const page = {
+        evaluate: (fn: (args: unknown) => unknown, args: unknown) => fn(args),
+      };
+      const result = await extractResponseAndCitations(
+        page,
+        normalizeRunnerConfig({ provider: "openai" })
+      );
+      expect(result.responseText).toBe("Answer");
+      expect(result.citations[0]?.domain).toBe("example.com");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the latest answer when a citation URL is broken and ignores page chrome", async () => {
+    const dom = new JSDOM(
+      `<main>
+      <section><article data-message-author-role="assistant">Previous</article></section>
+      <section><article data-message-author-role="assistant">Latest<a href="http://["></a><a href="mailto:test@example.com"></a><a href="https://example.com/"></a></article></section>
+      <nav>Log in</nav>
+    </main>`,
+      { url: "https://chatgpt.com/" }
+    );
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("window", dom.window);
+    try {
+      const page = {
+        evaluate: (fn: (args: unknown) => unknown, args: unknown) => fn(args),
+      };
+      const config = normalizeRunnerConfig({
+        prompt: { text: "test" },
+        extraction: { maxCitations: 1 },
+      });
+      const result = await extractResponseAndCitations(page, config);
+      expect(result.responseText).toBe("Latest");
+      expect(result.citations[0]?.url).toBe("https://example.com/");
+      dom.window.document
+        .querySelectorAll("article")
+        .forEach((el) => el.remove());
+      expect(
+        (await extractResponseAndCitations(page, config)).responseText
+      ).toBe("");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("records the assistant response without mixing in the logged-out upsell", async () => {
     const html = `
       <main>
@@ -634,6 +721,89 @@ describe("normalizeExtractedPayload", () => {
 });
 
 describe("extractGoogleAiModeResponse", () => {
+  it("keeps polling the same Google page across a redirect", async () => {
+    const page = {
+      evaluate: vi
+        .fn()
+        .mockRejectedValueOnce(
+          new Error(
+            "Execution context was destroyed, most likely because of a navigation"
+          )
+        )
+        .mockResolvedValueOnce({ ready: true, bodyText: "Ready" }),
+      waitForTimeout: vi.fn().mockResolvedValue(undefined),
+    };
+    const config = normalizeRunnerConfig({ provider: "google-ai-mode" });
+    expect(await waitForGoogleAiModeResponse({ page, config })).toMatchObject({
+      status: "success",
+    });
+    expect(page.evaluate).toHaveBeenCalledTimes(2);
+    page.evaluate.mockRejectedValueOnce(new Error("Page closed"));
+    await expect(waitForGoogleAiModeResponse({ page, config })).rejects.toThrow(
+      "Page closed"
+    );
+  });
+
+  it("reads a French completion notice and resolves only provider redirect headers", async () => {
+    const dom = new JSDOM(
+      `<div role="main">
+      <nav>Navigation</nav><div data-container-id="main-col">Result
+Les réponses de l’IA peuvent contenir des erreurs</div>
+      <a href="/goto?url=opaque" aria-label="Source"></a>
+      <a href="https://policies.google.com/terms">Conditions</a>
+      <a href="/goto?url=broken">Unavailable</a>
+    </div><span>La réponse du Mode IA est prête</span>`,
+      { url: "https://www.google.com/search?udm=50" }
+    );
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("window", dom.window);
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: () => 302,
+        headers: () => ({ location: "https://publisher.example/article" }),
+      })
+      .mockRejectedValueOnce(new Error("timeout"));
+    try {
+      const page = {
+        evaluate: (fn: (args: unknown) => unknown, args: unknown) => fn(args),
+        request: { get },
+      };
+      const config = normalizeRunnerConfig({
+        provider: "google-ai-mode",
+        prompt: { text: "test" },
+      });
+      expect((await waitForGoogleAiModeResponse({ page, config })).status).toBe(
+        "success"
+      );
+      const result = await extractGoogleAiModeResponse(page, config);
+      expect(result.responseText).toBe("Result");
+      expect(result.citations).toMatchObject([
+        { url: "https://publisher.example/article", rawTitle: "Source" },
+      ]);
+      expect(get).toHaveBeenCalledWith(
+        "https://www.google.com/goto?url=opaque",
+        expect.objectContaining({ maxRedirects: 0 })
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("returns immediately on a Google access challenge without an extension", async () => {
+    const page = {
+      evaluate: async () => ({
+        url: "https://www.google.com/sorry/",
+        bodyText: "Unusual traffic",
+      }),
+    };
+    const config = normalizeRunnerConfig({ provider: "google-ai-mode" });
+    expect(await waitForGoogleAiModeResponse({ page, config })).toMatchObject({
+      status: "blocked",
+      responseStarted: false,
+    });
+  });
+
   it("extracts the AI Mode answer and source links from the rendered page", async () => {
     const html = `
       <main>
@@ -641,6 +811,7 @@ describe("extractGoogleAiModeResponse", () => {
         <h2>how do i build mcp ui</h2>
         <p>Build an MCP UI by returning an iframe-backed app resource.</p>
         <p>Use a resource template and connect it to a tool result.</p>
+        <a href="https://[">Bad link</a>
         <a href="https://modelcontextprotocol.io/docs/develop/build-server?utm_source=google">Model Context Protocol</a>
         <button>Copy text</button>
         <p>AI can make mistakes, so double-check responses</p>
@@ -762,7 +933,45 @@ describe("parseSessionJsonMaterial", () => {
   });
 });
 
+describe("Le Chat sign-in", () => {
+  it.each([
+    "Login - Mistral AI",
+    "Login or signup below",
+    "You must accept our Terms",
+  ])("recognizes %s before attempting submission", async (text) => {
+    const page = {
+      waitForTimeout: vi.fn(),
+      evaluate: async () => ({ title: "", text }),
+    };
+    expect(
+      await runMistralPromptFlow({ page, config: {}, warnings: [] })
+    ).toMatchObject({ status: "blocked", promptSubmitted: false });
+  });
+});
+
 describe("loadRunnerSessionMaterial", () => {
+  it("keeps explicitly supplied storage state ahead of the default profile", async () => {
+    const state = { cookies: [], origins: [] };
+    const config = normalizeRunnerConfig({
+      browser: { engine: "camoufox" },
+      sessionMode: "stored",
+      sessionJson: JSON.stringify(state),
+    });
+    const { material } = await loadRunnerSessionMaterial(config);
+    expect(material.storageState).toEqual(state);
+    expect(material.storageStatePath).toBeUndefined();
+  });
+
+  it("does not share default OpenAI session storage with other providers", () => {
+    expect(
+      normalizeRunnerConfig({
+        provider: "mistral",
+        browser: { engine: "camoufox" },
+        sessionMode: "stored",
+      }).browser.storageStatePath
+    ).toBeNull();
+  });
+
   it("uses normalized browser storage state path as auth material", async () => {
     const config = normalizeRunnerConfig({
       sessionMode: "stored",
@@ -779,6 +988,30 @@ describe("loadRunnerSessionMaterial", () => {
     expect(loaded.material.storageStatePath).toBe(
       DEFAULT_CAMOUFOX_STORAGE_STATE_PATH
     );
+  });
+});
+
+describe("runner operation watchdogs", () => {
+  it("keeps the provider watchdog longer than normal response collection", () => {
+    const config = normalizeRunnerConfig({
+      navigation: {
+        url: "https://chatgpt.com/",
+        timeoutMs: 30_000,
+      },
+      timing: {
+        responseStartTimeoutMs: 45_000,
+        responseTimeoutMs: 300_000,
+        settleDelayMs: 1_500,
+      },
+    });
+
+    expect(resolveProviderFlowTimeoutMs(config)).toBe(451_500);
+  });
+
+  it("rejects operations that never settle", async () => {
+    await expect(
+      withOperationTimeout(new Promise(() => {}), 1, "stuck operation")
+    ).rejects.toThrow("stuck operation timed out");
   });
 });
 

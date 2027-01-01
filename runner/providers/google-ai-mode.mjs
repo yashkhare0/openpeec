@@ -13,15 +13,22 @@ function normalizeText(input) {
     .trim();
 }
 
+// Google AI Mode regularly needs 60-90s before the response container appears
+// (consent interstitials, CAPTCHA hops, AI Mode warmup). Allow up to 2 minutes
+// for the response to begin streaming, regardless of what the shared
+// OpenAI-oriented config (e.g. example.monitor.docker.json) sets — the previous
+// 45s default and config value caused real Google runs to fail at the start
+// gate before any answer text was emitted.
+const GOOGLE_AI_MODE_RESPONSE_START_FLOOR_MS = 120000;
+
 function resolveResponseStartTimeoutMs(config) {
   const responseTimeoutMs = config.timing.responseTimeoutMs ?? 300000;
   const configuredTimeout = config.timing.responseStartTimeoutMs;
-  const defaultTimeout = Math.min(responseTimeoutMs, 45000);
-  return clamp(
-    Math.floor(configuredTimeout ?? defaultTimeout),
-    5000,
-    responseTimeoutMs
+  const candidate = Math.max(
+    Math.floor(configuredTimeout ?? GOOGLE_AI_MODE_RESPONSE_START_FLOOR_MS),
+    GOOGLE_AI_MODE_RESPONSE_START_FLOOR_MS
   );
+  return clamp(candidate, 5000, responseTimeoutMs);
 }
 
 // "Before you continue to Google" heading on the EU consent page, in each
@@ -71,6 +78,7 @@ const AI_MODE_READY_MARKERS = [
   "AI Mode response is ready",
   "Antwort im KI-Modus ist bereit", // de
   "Réponse du mode IA prête", // fr
+  "La réponse du Mode IA est prête",
   "Modo IA listo", // es
   "Risposta della modalità IA pronta", // it
 ];
@@ -78,6 +86,7 @@ const AI_MODE_DONE_MARKERS = [
   "AI can make mistakes",
   "KI kann Fehler machen", // de
   "L'IA peut faire des erreurs", // fr
+  "Les réponses de l'IA peuvent",
   "La IA puede cometer errores", // es
   "L'IA può commettere errori", // it
   "AI のレスポンスにはミス", // ja approx
@@ -93,7 +102,8 @@ const AI_MODE_SEARCHING_MARKERS = [
 async function snapshotGoogleAiModeState(page, config) {
   return await page.evaluate(
     ({ promptText, readyMarkers, doneMarkers, searchingMarkers }) => {
-      const main = document.querySelector("main") ?? document.body;
+      const main =
+        document.querySelector('main, [role="main"]') ?? document.body;
       const bodyText =
         document.body?.innerText ?? document.body?.textContent ?? "";
       const mainText = main?.innerText ?? main?.textContent ?? bodyText;
@@ -103,8 +113,10 @@ async function snapshotGoogleAiModeState(page, config) {
         .replace(/\s+/g, " ")
         .trim();
       const hasPromptHeading = prompt ? normalizedMain.includes(prompt) : true;
-      const matchAny = (haystack, needles) =>
-        needles.some((needle) => haystack.includes(needle));
+      const matchAny = (haystack, needles) => {
+        const text = haystack.toLowerCase().replaceAll("’", "'");
+        return needles.some((needle) => text.includes(needle.toLowerCase()));
+      };
       const explicitReady = matchAny(normalizedBody, readyMarkers);
       const searching = matchAny(normalizedMain, searchingMarkers);
       const finishedDisclaimer = matchAny(normalizedMain, doneMarkers);
@@ -115,7 +127,6 @@ async function snapshotGoogleAiModeState(page, config) {
         url: window.location.href,
         title: document.title,
         bodyText,
-        html: document.documentElement?.outerHTML ?? "",
         ready,
         searching,
       };
@@ -136,17 +147,38 @@ export async function waitForGoogleAiModeResponse({ page, config }) {
   let cookieDismissAttempts = 0;
   let captchaAttempts = 0;
   const MAX_COOKIE_DISMISS_ATTEMPTS = 2;
-  const MAX_CAPTCHA_ATTEMPTS = 1;
+  // An ordinary browser cannot handle a provider challenge. Return the
+  // blocked result immediately instead of consuming the response timeout.
+  const MAX_CAPTCHA_ATTEMPTS =
+    config.browser?.engine === "camoufox" &&
+    config.browser.camoufox?.addons?.some((addon) =>
+      /(?:^|[\\/])buster[\\/]?$/i.test(addon)
+    )
+      ? 1
+      : 0;
   // Buster needs up to ~90s to fetch + solve the audio challenge; cap at
   // whatever remains of our overall timeout so we don't overrun the run.
   const captchaTimeoutMs = Math.max(15_000, timeoutMs - 10_000);
 
   while (Date.now() < deadline) {
-    lastState = await snapshotGoogleAiModeState(page, config);
+    try {
+      lastState = await snapshotGoogleAiModeState(page, config);
+    } catch (error) {
+      // The consent page can redirect after the initial navigation resolves.
+      // Keep observing the same request within its original deadline.
+      if (
+        !/execution context was destroyed|cannot find context with specified id/i.test(
+          error?.message ?? ""
+        )
+      )
+        throw error;
+      await page.waitForTimeout(300);
+      continue;
+    }
     const blockerReason = getGoogleAiModeAccessBlockerReason(
       lastState.title,
       lastState.bodyText,
-      { html: lastState.html, url: lastState.url }
+      { url: lastState.url }
     );
     if (blockerReason) {
       const reasonLower = blockerReason.toLowerCase();
@@ -233,14 +265,59 @@ export async function waitForGoogleAiModeResponse({ page, config }) {
   };
 }
 
+// Google's opaque /goto links return the destination only on GET. Inspect
+// the redirect header without following it to the publisher or counting
+// internal Google navigation as a source.
+async function resolveCitation(page, citation) {
+  const link = new URL(citation.url);
+  if (link.hostname !== "www.google.com") return citation;
+  if (
+    link.origin !== "https://www.google.com" ||
+    link.pathname !== "/goto" ||
+    link.username ||
+    link.password ||
+    !link.searchParams.has("url")
+  )
+    return null;
+  let response;
+  try {
+    response = await page.request.get(link.href, {
+      maxRedirects: 0,
+      timeout: 4000,
+    });
+    if (response.status() < 300 || response.status() >= 400) return null;
+    const target = new URL(response.headers().location);
+    if (
+      !/^https?:$/.test(target.protocol) ||
+      target.username ||
+      target.password ||
+      /(^|\.)google\.(com|[a-z]{2}|co\.[a-z]{2})$/i.test(target.hostname)
+    )
+      return null;
+    return {
+      ...citation,
+      url: target.href,
+      rawTitle:
+        citation.rawTitle === citation.url ? target.href : citation.rawTitle,
+    };
+  } catch {
+    return null;
+  } finally {
+    await response?.dispose?.();
+  }
+}
+
 export async function extractGoogleAiModeResponse(page, config) {
-  return await page.evaluate(
+  const payload = await page.evaluate(
     ({ promptText, maxCitations }) => {
       const normalizeLine = (line) => line.replace(/\s+/g, " ").trim();
-      const main = document.querySelector("main") ?? document.body;
+      const main =
+        document.querySelector('main, [role="main"]') ?? document.body;
+      const answer =
+        main?.querySelector('[data-container-id="main-col"]') ?? main;
       const rawText =
-        main?.innerText ??
-        main?.textContent ??
+        answer?.innerText ??
+        answer?.textContent ??
         document.body?.innerText ??
         document.body?.textContent ??
         "";
@@ -261,6 +338,7 @@ export async function extractGoogleAiModeResponse(page, config) {
           /^More input options$/i,
           /^Microphone$/i,
           /^AI Mode response is ready$/i,
+          /^\[(?:Début|Fin) de la mise en surbrillance\]$/i,
           /^\d+\s+sites$/i,
         ].some((pattern) => pattern.test(line));
       const unwrapRedirect = (url) => {
@@ -291,7 +369,11 @@ export async function extractGoogleAiModeResponse(page, config) {
 
       const answerLines = [];
       for (const line of lines.slice(startIndex)) {
-        if (/^AI can make mistakes/i.test(line)) {
+        if (
+          /^(?:AI can make mistakes|Les réponses de l['’]IA peuvent|L['’]IA peut faire des erreurs|KI kann Fehler machen|La IA puede cometer errores|L['’]IA può commettere errori)/i.test(
+            line
+          )
+        ) {
           break;
         }
         if (isUtilityLine(line)) {
@@ -311,11 +393,10 @@ export async function extractGoogleAiModeResponse(page, config) {
         if (!rawHref) {
           continue;
         }
-        const absoluteUrl = new URL(rawHref, window.location.href).toString();
-        const unwrappedUrl = unwrapRedirect(absoluteUrl);
         let parsed;
         try {
-          parsed = new URL(unwrappedUrl);
+          const absoluteUrl = new URL(rawHref, window.location.href).toString();
+          parsed = new URL(unwrapRedirect(absoluteUrl));
         } catch {
           continue;
         }
@@ -323,10 +404,12 @@ export async function extractGoogleAiModeResponse(page, config) {
           continue;
         }
         const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+        const redirect =
+          parsed.origin === "https://www.google.com" &&
+          parsed.pathname === "/goto";
         if (
-          host === "google.com" ||
-          host === "accounts.google.com" ||
-          host === "support.google.com"
+          !redirect &&
+          /(^|\.)google\.(com|[a-z]{2}|co\.[a-z]{2})$/i.test(host)
         ) {
           continue;
         }
@@ -338,7 +421,11 @@ export async function extractGoogleAiModeResponse(page, config) {
         const nearestTextContainer =
           anchor.closest("li, article, section, div, p") ?? anchor;
         const rawTitle =
-          (anchor.textContent ?? anchor.getAttribute("aria-label") ?? "")
+          (
+            anchor.textContent?.trim() ||
+            anchor.getAttribute("aria-label") ||
+            ""
+          )
             .replace(/\s+/g, " ")
             .trim() || url;
         citations.push({
@@ -357,7 +444,7 @@ export async function extractGoogleAiModeResponse(page, config) {
         finalUrl: window.location.href,
         responseContainerFound: Boolean(main),
         responseText: answerLines.join("\n"),
-        responseHtml: main?.outerHTML ?? "",
+        responseHtml: answer?.outerHTML ?? "",
         citations,
       };
     },
@@ -366,6 +453,19 @@ export async function extractGoogleAiModeResponse(page, config) {
       maxCitations: config.extraction.maxCitations,
     }
   );
+  const citations = [];
+  const seen = new Set();
+  for (let i = 0; i < payload.citations.length; i += 4) {
+    const batch = await Promise.all(
+      payload.citations.slice(i, i + 4).map((c) => resolveCitation(page, c))
+    );
+    for (const citation of batch) {
+      if (!citation || seen.has(citation.url)) continue;
+      seen.add(citation.url);
+      citations.push({ ...citation, index: citations.length + 1 });
+    }
+  }
+  return { ...payload, citations };
 }
 
 export const googleAiModeProvider = {

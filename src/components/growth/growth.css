@@ -1,0 +1,49 @@
+@reference "../../index.css";
+.growth {
+  overflow-wrap: anywhere;
+}
+.growth h2 {
+  @apply text-base font-semibold tracking-tight;
+}
+.growth .growth-panel {
+  @apply bg-card text-card-foreground min-w-0 overflow-hidden rounded-xl border shadow-xs;
+}
+.growth .growth-row {
+  @apply grid w-full items-center gap-x-3 gap-y-1 border-t px-5 py-3.5 text-left;
+}
+.growth button.growth-row {
+  @apply hover:bg-muted/50 focus-visible:bg-muted cursor-pointer transition-colors;
+}
+.growth label {
+  @apply text-sm font-medium;
+}
+.growth label:not(.flex) {
+  @apply grid min-w-0 gap-1.5;
+}
+.growth select,
+.growth textarea {
+  @apply border-input bg-card text-foreground focus-visible:outline-ring w-full min-w-0 rounded-md border px-2.5 py-1.5 text-sm font-normal shadow-xs focus-visible:outline-2;
+}
+.growth select {
+  height: 2rem;
+  padding-block: 0;
+}
+.growth textarea {
+  resize: vertical;
+}
+.growth [role="alert"] {
+  @apply rounded-md border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-300;
+}
+.growth [data-tone="warn"] {
+  @apply text-amber-800 dark:text-amber-300;
+}
+.growth [data-tone="good"] {
+  @apply text-emerald-700 dark:text-emerald-300;
+}
+.growth th,
+.growth td {
+  @apply border-t px-4 py-3 text-left text-sm tabular-nums;
+}
+.growth th {
+  @apply bg-muted/50 text-muted-foreground text-xs font-medium;
+}

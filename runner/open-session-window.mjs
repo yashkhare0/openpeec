@@ -13,8 +13,8 @@ async function saveQuietly(session) {
   try {
     await session.save();
   } catch {
-    // Persistent browser profiles remain the source of truth. Storage-state
-    // export is best-effort for debugging and portability.
+    if (session.context.pages().length)
+      console.warn("[session-window] Could not update the saved session.");
   }
 }
 
@@ -32,18 +32,25 @@ export async function openSessionWindow(options = {}) {
     "[session-window] Complete any manual login/verification in the browser, then close the browser window."
   );
 
-  await saveQuietly(session);
-  const interval = setInterval(() => {
-    void saveQuietly(session);
-  }, 10_000);
+  // Capture login redirects and the final seconds before the window closes.
+  let saving;
+  const save = () => {
+    saving ??= saveQuietly(session).finally(() => {
+      saving = undefined;
+    });
+    return saving;
+  };
+  session.page.on("domcontentloaded", save);
+  const interval = setInterval(save, 2000);
 
   const closed = new Promise((resolve) => {
     session.context.once("close", resolve);
   });
+  await save();
 
   const stop = async () => {
     clearInterval(interval);
-    await saveQuietly(session);
+    await save();
     await session.close().catch(() => {});
   };
 
@@ -56,7 +63,8 @@ export async function openSessionWindow(options = {}) {
 
   await closed;
   clearInterval(interval);
-  await saveQuietly(session);
+  await saving;
+  await session.close().catch(() => {});
   return {
     engine: session.engine,
     profileDir: session.profileDir,

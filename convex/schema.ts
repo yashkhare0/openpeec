@@ -194,6 +194,7 @@ export default defineSchema({
     sourceGenerationId: v.optional(v.id("entityPromptGenerationRuns")),
     createdAt: v.optional(v.float64()),
     updatedAt: v.optional(v.float64()),
+    reviewState: v.optional(v.string()),
     active: v.boolean(),
   })
     .index("active", ["active"])
@@ -305,6 +306,7 @@ export default defineSchema({
     retryOfRunId: v.optional(v.id("promptRuns")),
     queuedAt: v.optional(v.float64()),
     startedAt: v.float64(),
+    lastHeartbeatAt: v.optional(v.float64()),
     finishedAt: v.optional(v.float64()),
     latencyMs: v.optional(v.float64()),
     responseText: v.optional(v.string()),
@@ -320,10 +322,13 @@ export default defineSchema({
     warnings: v.optional(v.array(v.string())),
     runner: v.optional(v.string()),
     ingestId: v.optional(v.string()),
+    reviewState: v.optional(v.string()),
   })
     .index("startedAt", ["startedAt"])
+    .index("finishedAt", ["finishedAt"])
     .index("status_startedAt", ["status", "startedAt"])
     .index("runGroupId", ["runGroupId"])
+    .index("retryOfRunId_status", ["retryOfRunId", "status"])
     .index("runGroupId_startedAt", ["runGroupId", "startedAt"])
     .index("prompt_provider_startedAt", [
       "promptId",

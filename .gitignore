@@ -4,6 +4,7 @@
 /.claude/worktrees/
 *.cpuprofile
 *.local
+.env
 *.log
 /.vscode/
 /docs/.vitepress/cache
@@ -23,7 +24,7 @@ playwright-report/
 .playwright-mcp/
 test-results/
 runner/artifacts/
-runner/camoufox.storage-state.json
+runner/*.storage-state.json*
 runner/.venv-nodriver/
 runner/.venv-camoufox/
 runner/profiles/

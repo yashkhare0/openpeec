@@ -23,7 +23,7 @@ import {
 
 const DEFAULT_LOCAL_CONVEX_URL = "http://127.0.0.1:3210";
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const args = {
     config: "runner/example.monitor.json",
     once: false,
@@ -44,6 +44,18 @@ function parseArgs(argv) {
     }
     if (token === "--once") {
       args.once = true;
+      continue;
+    }
+    if (token === "--pause-on-block") {
+      args.pausedProviders ??= new Set();
+      continue;
+    }
+    if (token === "--skip-provider") {
+      args.pausedProviders ??= new Set();
+      const slug = argv[++index];
+      if (!slug || slug.startsWith("-"))
+        throw new Error("Specify a provider to skip.");
+      args.pausedProviders.add(slug);
       continue;
     }
     if (token === "--headed" || token === "--headless") {
@@ -77,6 +89,9 @@ function parseArgs(argv) {
     }
   }
 
+  if (!Number.isFinite(args.pollIntervalMs) || args.pollIntervalMs <= 0) {
+    throw new Error("--poll-interval-ms must be a positive number.");
+  }
   return args;
 }
 
@@ -98,9 +113,19 @@ function isTransientConvexError(error) {
     message.includes("networkerror") ||
     message.includes("network error") ||
     message.includes("econnrefused") ||
+    message.includes("econnreset") ||
+    message.includes("etimedout") ||
     message.includes("socket hang up") ||
     message.includes("could not find public function") ||
     message.includes("server error")
+  );
+}
+
+function configuredBrowserEngine(config) {
+  return normalizeBrowserEngine(
+    config.browser?.engine ??
+      config.browserEngine ??
+      process.env.OPENPEEC_BROWSER_ENGINE
   );
 }
 
@@ -168,9 +193,18 @@ async function waitForBackendReady(client, cliArgs) {
 
 export function resolveWorkerConfig(baseConfig, cliArgs) {
   const worker = baseConfig.worker ?? {};
+  function setting(key, fallback, minimum) {
+    const value = Number(cliArgs[key] ?? worker[key] ?? fallback);
+    if (!Number.isFinite(value)) {
+      throw new Error(
+        `Invalid worker setting: ${key} must be a finite number.`
+      );
+    }
+    return Math.max(minimum, Math.floor(value));
+  }
   const sessionMode = resolveSessionMode(baseConfig);
   const provider = baseConfig.provider ?? "openai";
-  const browserEngine = normalizeBrowserEngine(baseConfig.browser?.engine);
+  const browserEngine = configuredBrowserEngine(baseConfig);
   const effectiveUserDataDir =
     browserEngine === CAMOUFOX_ENGINE
       ? null
@@ -180,33 +214,15 @@ export function resolveWorkerConfig(baseConfig, cliArgs) {
           : null));
   const hasPersistentProfile =
     sessionMode === "stored" && Boolean(effectiveUserDataDir);
-  const requestedMaxConcurrent = Math.max(
-    1,
-    Math.floor(cliArgs.maxConcurrent ?? worker.maxConcurrent ?? 1)
-  );
+  const requestedMaxConcurrent = setting("maxConcurrent", 1, 1);
 
   return {
     browserEngine,
     runnerName: browserEngineRunnerName(browserEngine, "worker"),
     maxConcurrent: hasPersistentProfile ? 1 : requestedMaxConcurrent,
-    maxAttempts: Math.max(
-      1,
-      Math.floor(cliArgs.maxAttempts ?? worker.maxAttempts ?? 2)
-    ),
-    staleThresholdMs: Math.max(
-      60_000,
-      Math.floor(
-        cliArgs.staleThresholdMs ?? worker.staleThresholdMs ?? 10 * 60_000
-      )
-    ),
-    staleRecoveryIntervalMs: Math.max(
-      5_000,
-      Math.floor(
-        cliArgs.staleRecoveryIntervalMs ??
-          worker.staleRecoveryIntervalMs ??
-          30_000
-      )
-    ),
+    maxAttempts: setting("maxAttempts", 2, 1),
+    staleThresholdMs: setting("staleThresholdMs", 600_000, 60_000),
+    staleRecoveryIntervalMs: setting("staleRecoveryIntervalMs", 30_000, 5_000),
   };
 }
 
@@ -235,29 +251,30 @@ export function buildRunConfig(baseConfig, claimedRun) {
         baseConfig.deepLink?.promptQueryParam ??
         (provider === "openai" ? "q" : undefined))
       : null;
-  const browserEngine = normalizeBrowserEngine(baseConfig.browser?.engine);
+  const browserEngine = configuredBrowserEngine(baseConfig);
   const useCamoufox = browserEngine === CAMOUFOX_ENGINE;
-  const forceCamoufoxStoredSession = useCamoufox && provider === "openai";
   const baseSessionMode = baseConfig.sessionMode ?? baseConfig.session?.mode;
   const sessionMode = resolveSessionMode({
     ...baseConfig,
-    sessionMode: forceCamoufoxStoredSession
-      ? (baseSessionMode ?? "stored")
-      : (claimedRun.prompt.sessionMode ?? baseSessionMode),
+    sessionMode: claimedRun.prompt.sessionMode ?? baseSessionMode,
   });
   const useStoredSession = sessionMode === "stored";
   const userDataDirFromQueue =
-    claimedRun.prompt.sessionProfileDir ?? baseConfig.browser?.userDataDir;
+    claimedRun.prompt.sessionProfileDir ??
+    (providerChanged ? undefined : baseConfig.browser?.userDataDir);
   const userDataDir =
     useStoredSession && !useCamoufox
       ? (userDataDirFromQueue ??
         (provider === "openai" ? DEFAULT_OPENAI_USER_DATA_DIR : undefined))
       : undefined;
-  const storageStatePath =
-    useStoredSession && useCamoufox
-      ? (baseConfig.browser?.storageStatePath ??
-        DEFAULT_CAMOUFOX_STORAGE_STATE_PATH)
-      : baseConfig.browser?.storageStatePath;
+  const storageStatePath = useStoredSession
+    ? ((providerChanged ? undefined : baseConfig.browser?.storageStatePath) ??
+      (useCamoufox && provider === "openai"
+        ? DEFAULT_CAMOUFOX_STORAGE_STATE_PATH
+        : useCamoufox && ["google-ai-mode", "mistral"].includes(provider)
+          ? `runner/${provider}.storage-state.json`
+          : undefined))
+    : undefined;
 
   return {
     ...baseConfig,
@@ -265,9 +282,11 @@ export function buildRunConfig(baseConfig, claimedRun) {
     runLabel: claimedRun.runLabel,
     sessionMode,
     sessionJson: useStoredSession
-      ? (claimedRun.prompt.providerSessionJson ?? baseConfig.sessionJson)
+      ? (claimedRun.prompt.providerSessionJson ??
+        (providerChanged ? undefined : baseConfig.sessionJson))
       : undefined,
-    authProfile: useStoredSession ? baseConfig.authProfile : undefined,
+    authProfile:
+      useStoredSession && !providerChanged ? baseConfig.authProfile : undefined,
     provider,
     platform: baseConfig.platform ?? "web",
     browser: {
@@ -325,7 +344,7 @@ export function shouldAutoRetry(result, runContext, maxAttempts = 2) {
   }
 
   const haystack =
-    `${result.summary ?? ""} ${(result.warnings ?? []).join(" ")}`.toLowerCase();
+    `${result.summary ?? result.responseSummary ?? ""} ${(result.warnings ?? []).join(" ")}`.toLowerCase();
   const nonRetriablePatterns = [
     "access blocker detected",
     "access was blocked before the prompt could run",
@@ -334,6 +353,10 @@ export function shouldAutoRetry(result, runContext, maxAttempts = 2) {
     "checking your browser",
     "just a moment",
     "challenges.cloudflare.com",
+    "proxy configuration error",
+    "proxy authentication",
+    "err_invalid_auth_credentials",
+    "err_proxy_auth",
   ];
   if (nonRetriablePatterns.some((pattern) => haystack.includes(pattern))) {
     return false;
@@ -342,7 +365,14 @@ export function shouldAutoRetry(result, runContext, maxAttempts = 2) {
   return (
     haystack.includes("response container not found after submit") ||
     haystack.includes("did not produce a usable assistant response") ||
-    haystack.includes("timeout")
+    haystack.includes("timeout") ||
+    haystack.includes("timed out") ||
+    haystack.includes("before timing out") ||
+    /within \d+ms\b/.test(haystack) ||
+    haystack.includes("proxy connection failed") ||
+    /\b(?:err_(?:proxy_connection_failed|tunnel_connection_failed|connection_reset|connection_closed|network_changed)|ns_error_(?:proxy_connection_refused|net_reset)|econnreset|etimedout)\b/.test(
+      haystack
+    )
   );
 }
 
@@ -354,27 +384,56 @@ async function queueRetry(client, claimedRun) {
   });
 }
 
-async function completeRunFromError(
-  client,
-  claimedRun,
-  error,
-  runnerName,
-  sessionMode
-) {
-  const message = errorMessage(error);
-  const finishedAt = Date.now();
-  await client.mutation(api.analytics.completePromptRun, {
-    runId: claimedRun.runId,
-    status: "failed",
-    finishedAt,
-    latencyMs: Math.max(0, finishedAt - claimedRun.startedAt),
-    responseSummary: message,
-    warnings: [message],
-    citations: [],
-    runLabel: claimedRun.runLabel,
-    runner: runnerName,
-    sessionMode,
-  });
+async function saveCompletion(client, payload) {
+  // A dropped response can mean Convex already committed the result.
+  // Replay the identical completion, never the browser task or retry mutation.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await client.mutation(api.analytics.completePromptRun, payload);
+    } catch (error) {
+      if (attempt >= 4 || !isTransientConvexError(error)) throw error;
+      console.warn(
+        `[queue-worker] Connection lost saving run ${payload.runId}. Retrying completion.`
+      );
+      await sleep(1000 * 2 ** attempt);
+    }
+  }
+}
+
+function startHeartbeat(client, runId, workerConfig) {
+  const threshold = workerConfig.staleThresholdMs ?? 600_000;
+  const expiresAt = Date.now() + 2 * threshold;
+  let pending = false;
+  const interval = setInterval(
+    async () => {
+      // Let stale recovery take over if the browser itself stops responding.
+      if (Date.now() >= expiresAt) {
+        clearInterval(interval);
+        return;
+      }
+      if (pending) return;
+      pending = true;
+      try {
+        const heartbeat = await client.mutation(
+          api.analytics.heartbeatPromptRun,
+          {
+            runId,
+            runner: workerConfig.runnerName,
+          }
+        );
+        if (heartbeat?.ok === false) clearInterval(interval);
+      } catch (error) {
+        console.warn(
+          `[queue-worker] Heartbeat failed for run ${runId}: ${errorMessage(error)}`
+        );
+      } finally {
+        pending = false;
+      }
+    },
+    Math.min(threshold / 3, 60_000)
+  );
+  interval.unref?.();
+  return interval;
 }
 
 export async function maybeRecoverStaleRuns(client, workerConfig, state) {
@@ -393,6 +452,7 @@ export async function maybeRecoverStaleRuns(client, workerConfig, state) {
       api.analytics.recoverStaleRunningPromptRuns,
       {
         olderThanMs: workerConfig.staleThresholdMs,
+        browserEngine: workerConfig.browserEngine,
         runner: workerConfig.runnerName,
         summary:
           "Recovered stale running job after worker interruption or timeout watchdog.",
@@ -420,6 +480,9 @@ async function claimNextRun(client, workerConfig, cliArgs) {
       runner: workerConfig.runnerName,
       browserEngine: workerConfig.browserEngine,
       maxConcurrent: workerConfig.maxConcurrent,
+      ...(cliArgs.pausedProviders && {
+        pausedProviders: [...cliArgs.pausedProviders],
+      }),
     });
   } catch (error) {
     if (cliArgs.once || !isTransientConvexError(error)) {
@@ -440,15 +503,39 @@ async function processClaimedRun(
   cliArgs,
   workerConfig
 ) {
-  const runConfig = buildRunConfig(baseConfig, claimedRun);
-
+  const heartbeat = startHeartbeat(client, claimedRun.runId, workerConfig);
+  let result;
+  let runConfig;
   try {
-    const result = await runMonitor(runConfig, {
+    runConfig = buildRunConfig(baseConfig, claimedRun);
+    result = await runMonitor(runConfig, {
       headed: cliArgs.headed,
       ingest: false,
     });
+  } catch (error) {
+    const finishedAt = Date.now();
+    const message = errorMessage(error);
+    console.error(`[queue-worker] Run ${claimedRun.runId}: ${message}`);
+    result = {
+      status: "failed",
+      summary: message,
+      finishedAt,
+      latencyMs: Math.max(0, finishedAt - claimedRun.startedAt),
+      runLabel: claimedRun.runLabel,
+      warnings: [message],
+      citations: [],
+    };
+  }
 
-    await client.mutation(api.analytics.completePromptRun, {
+  const slug = claimedRun.prompt.providerSlug;
+  if (result.status === "blocked" && slug && cliArgs.pausedProviders) {
+    cliArgs.pausedProviders.add(slug);
+    console.warn(
+      `[queue-worker] Paused ${slug} after an access block. Check provider access and restart this worker to resume queued requests.`
+    );
+  }
+  try {
+    const completion = await saveCompletion(client, {
       runId: claimedRun.runId,
       status: result.status,
       finishedAt: result.finishedAt,
@@ -467,46 +554,39 @@ async function processClaimedRun(
       citations: result.citations,
       runner: workerConfig.runnerName,
       browserEngine: workerConfig.browserEngine,
-      sessionMode: runConfig.sessionMode,
+      sessionMode: runConfig?.sessionMode,
     });
-
-    console.log(
-      `[queue-worker] ${claimedRun.prompt.excerpt}: ${result.status} with ${result.citations.length} citations`
-    );
-
-    if (shouldAutoRetry(result, claimedRun, workerConfig.maxAttempts)) {
-      const retryRun = await queueRetry(client, claimedRun);
-      console.log(
-        `[queue-worker] ${claimedRun.prompt.excerpt}: auto-requeued as attempt ${retryRun.runId ? (claimedRun.attempt ?? 1) + 1 : "unknown"}`
+    if (completion?.ignored && !completion.replay) {
+      console.warn(
+        `[queue-worker] Run ${claimedRun.runId} already ${completion.status}. Discarded late completion.`
       );
+      return false;
     }
-
-    return result.status === "success";
   } catch (error) {
-    await completeRunFromError(
-      client,
-      claimedRun,
-      error,
-      workerConfig.runnerName,
-      runConfig.sessionMode
+    console.error(
+      `[queue-worker] Failed to save ${result.status} result for ${claimedRun.runId}: ${errorMessage(error)}`
     );
-    const message = errorMessage(error);
-    console.error(`[queue-worker] ${claimedRun.prompt.excerpt}: ${message}`);
+    return false;
+  } finally {
+    clearInterval(heartbeat);
+  }
 
-    if (
-      shouldAutoRetry(
-        { status: "failed", summary: message, warnings: [message] },
-        claimedRun,
-        workerConfig.maxAttempts
-      )
-    ) {
+  console.log(
+    `[queue-worker] ${claimedRun.prompt.excerpt}: ${result.status} with ${result.citations?.length ?? 0} citations`
+  );
+  if (shouldAutoRetry(result, claimedRun, workerConfig.maxAttempts)) {
+    try {
       await queueRetry(client, claimedRun);
       console.log(
-        `[queue-worker] ${claimedRun.prompt.excerpt}: auto-requeued after worker error`
+        `[queue-worker] ${claimedRun.prompt.excerpt}: auto-requeued as attempt ${(claimedRun.attempt ?? 1) + 1}`
+      );
+    } catch (error) {
+      console.error(
+        `[queue-worker] Failed to queue retry for ${claimedRun.runId}: ${errorMessage(error)}`
       );
     }
-    return false;
   }
+  return result.status === "success";
 }
 
 export async function processClaimedRunGroup(
@@ -587,6 +667,12 @@ async function main() {
         )
           .then((ok) => {
             hadFailure = hadFailure || !ok;
+          })
+          .catch((error) => {
+            hadFailure = true;
+            console.error(
+              `[queue-worker] Unhandled error for ${claimedRun.runId}: ${errorMessage(error)}`
+            );
           })
           .finally(() => {
             activeTasks.delete(task);

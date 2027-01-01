@@ -45,6 +45,14 @@ export const backfillPromptRunExcerptPage = internalMutation({
     patchedTotal: v.float64(),
   },
   handler: async (ctx, args) => {
+    const row = await ctx.db
+      .query("schemaMigrations")
+      .withIndex("name", (q) => q.eq("name", SCHEMA_MIGRATION_ID))
+      .unique();
+    if (row?.completedAt) {
+      return { done: true, patchedTotal: row.patchedRuns ?? 0 };
+    }
+
     const PAGE_SIZE = 100;
     const res = await ctx.db
       .query("promptRuns")
@@ -69,11 +77,8 @@ export const backfillPromptRunExcerptPage = internalMutation({
     }
 
     const nextTotal = args.patchedTotal + patchedBatch;
-    if (!res.continueCursor) {
-      const row = await ctx.db
-        .query("schemaMigrations")
-        .withIndex("name", (q) => q.eq("name", SCHEMA_MIGRATION_ID))
-        .unique();
+    // Convex also returns a continuation cursor on the last page.
+    if (res.isDone) {
       if (row) {
         await ctx.db.patch(row._id, {
           completedAt: Date.now(),

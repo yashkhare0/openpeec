@@ -46,7 +46,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { InlineEmpty } from "./components/EmptyState";
+import { EmptyState, InlineEmpty } from "./components/EmptyState";
+import { RetryButton } from "./components/RetryButton";
+import { needsRetry, runIssue } from "./run-issues";
 import { clickableTableRowClassName } from "./components/InfoTooltip";
 import { DataTableFilterDropdown } from "./components/ListFilterDropdown";
 import { DashboardTableCardSkeleton } from "./components/LoadingState";
@@ -59,6 +61,8 @@ import {
 type BrowserEngine = "playwright" | "camoufox" | "nodriver";
 
 type ProviderRun = {
+  attempt?: number;
+  retryOfRunId?: Id<"promptRuns">;
   runId: Id<"promptRuns">;
   providerSlug: string;
   providerName: string;
@@ -100,6 +104,8 @@ export function RunsPage({
   onOpenRun,
   onOpenRunGroup,
   onOpenPrompt,
+  onOpenPrompts,
+  onRetryRuns,
   onCancelRuns,
   onDeleteRuns,
 }: {
@@ -112,18 +118,23 @@ export function RunsPage({
   onOpenRun: (runId: Id<"promptRuns">) => void;
   onOpenRunGroup: (runGroupId: string) => void;
   onOpenPrompt: (promptId: Id<"prompts">) => void;
+  onOpenPrompts?: () => void;
+  onRetryRuns?: (runIds: Array<Id<"promptRuns">>) => Promise<void>;
   onCancelRuns: (runIds: Array<Id<"promptRuns">>) => Promise<void>;
   onDeleteRuns: (runIds: Array<Id<"promptRuns">>) => Promise<void>;
 }) {
-  const filteredGroups = useMemo(() => {
+  // History retains every attempt. Only the newest attempt needs a retry action.
+  const latestRetries = new Map<Id<"promptRuns">, ProviderRun>();
+  for (const group of groups) {
+    for (const run of group.providers) {
+      if (run.retryOfRunId && !latestRetries.has(run.retryOfRunId)) {
+        latestRetries.set(run.retryOfRunId, run);
+      }
+    }
+  }
+  const matchingGroups = useMemo(() => {
     const needle = searchValue.trim().toLowerCase();
     return groups.filter((group) => {
-      if (
-        statusFilters.length > 0 &&
-        !statusFilters.includes(group.status as RunStatusFilterValue)
-      ) {
-        return false;
-      }
       if (!needle) {
         return true;
       }
@@ -136,21 +147,73 @@ export function RunsPage({
         .toLowerCase()
         .includes(needle);
     });
-  }, [groups, searchValue, statusFilters]);
+  }, [groups, searchValue]);
+  const filteredGroups = statusFilters.length
+    ? matchingGroups.filter((group) =>
+        group.providers.some((run) =>
+          statusFilters.includes(run.status as RunStatusFilterValue)
+        )
+      )
+    : matchingGroups;
+  const providers = matchingGroups.flatMap((group) => group.providers);
+  const successful = countProviderStatus(providers, "success");
+  const issues = providers.filter(needsRetry).length;
+  const active =
+    countProviderStatus(providers, "queued") +
+    countProviderStatus(providers, "running");
+  const issuesOnly =
+    statusFilters.length === 2 &&
+    statusFilters.includes("failed") &&
+    statusFilters.includes("blocked");
 
   return (
     <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
       <div className="px-4 lg:px-6">
         {loading ? (
           <DashboardTableCardSkeleton titleWidth="w-16" rows={6} columns={6} />
+        ) : groups.length === 0 ? (
+          <EmptyState
+            title="No runs yet"
+            description="Choose a prompt and run it across providers to compare responses and sources."
+            actionLabel="Open prompts"
+            onAction={onOpenPrompts}
+          />
         ) : (
           <Card>
-            <CardHeader className="flex items-center justify-end border-b py-3">
+            <CardHeader className="flex flex-wrap items-center gap-2 border-b">
+              <div className="mr-auto flex min-w-0 flex-col gap-1">
+                <p className="font-medium tabular-nums">
+                  {successful} of {providers.length} responses captured
+                </p>
+                <p className="text-muted-foreground text-xs tabular-nums">
+                  {countLabel(matchingGroups.length, "run group", "run groups")}
+                  {searchValue.trim()
+                    ? " matching search"
+                    : " in recent history"}
+                  {active > 0 ? ` · ${active} queued or running` : ""}
+                </p>
+              </div>
+              {issues > 0 || issuesOnly ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={issuesOnly ? "default" : "outline"}
+                  aria-pressed={issuesOnly}
+                  onClick={() =>
+                    onStatusFiltersChange(
+                      issuesOnly ? [] : ["failed", "blocked"]
+                    )
+                  }
+                >
+                  <CircleAlert data-icon="inline-start" />
+                  {issues} failed or blocked
+                </Button>
+              ) : null}
               <DataTableFilterDropdown
                 label="Filter runs by status"
                 groups={[
                   {
-                    label: "Status",
+                    label: "Provider status",
                     values: statusFilters,
                     options: RUN_STATUS_FILTER_OPTIONS,
                     onValuesChange: (values) =>
@@ -159,12 +222,12 @@ export function RunsPage({
                 ]}
               />
             </CardHeader>
-            <CardContent>
+            <CardContent className="@container">
               {filteredGroups.length === 0 ? (
                 <InlineEmpty text="No runs match the current filters." />
               ) : (
-                <Table>
-                  <TableHeader>
+                <Table className="@max-[52rem]:block">
+                  <TableHeader className="@max-[52rem]:sr-only">
                     <TableRow>
                       <TableHead>Queued</TableHead>
                       <TableHead>Prompt</TableHead>
@@ -178,9 +241,18 @@ export function RunsPage({
                       </TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
+                  <TableBody className="@max-[52rem]:block">
                     {filteredGroups.map((group) => {
                       const visibleRunLabel = getVisibleRunLabel(group);
+                      const retryable = group.providers.filter((run) => {
+                        const latest = latestRetries.get(
+                          run.retryOfRunId ?? run.runId
+                        );
+                        return (
+                          needsRetry(run) &&
+                          (!latest || latest.runId === run.runId)
+                        );
+                      });
 
                       return (
                         <TableRow
@@ -188,18 +260,20 @@ export function RunsPage({
                           aria-label={`Open run group for ${group.promptExcerpt}`}
                           className={cn(
                             clickableTableRowClassName,
+                            "@max-[52rem]:grid @max-[52rem]:grid-cols-[minmax(0,1fr)_auto] @max-[52rem]:items-start @max-[52rem]:gap-2 @max-[52rem]:py-4 @max-[52rem]:first:pt-0 @max-[52rem]:last:pb-0 @max-[52rem]:[&>td]:p-0",
                             selectedRunGroupId === group.id && "bg-muted/30"
                           )}
                           tabIndex={0}
                           onClick={() => onOpenRunGroup(group.id)}
                           onKeyDown={(event) => {
+                            if (event.target !== event.currentTarget) return;
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
                               onOpenRunGroup(group.id);
                             }
                           }}
                         >
-                          <TableCell>
+                          <TableCell className="@max-[52rem]:text-muted-foreground @max-[52rem]:col-start-2 @max-[52rem]:row-start-1 @max-[52rem]:text-xs">
                             <div className="flex items-center gap-1">
                               <span className="font-medium">
                                 {formatFreshness(group.queuedAt)}
@@ -207,16 +281,16 @@ export function RunsPage({
                               <RunTimingTooltip group={group} />
                             </div>
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="max-w-md min-w-48 whitespace-normal @max-[52rem]:col-start-1 @max-[52rem]:row-start-1 @max-[52rem]:min-w-0">
                             <button
                               type="button"
-                              className="hover:text-foreground focus-visible:border-ring focus-visible:ring-ring/50 rounded-sm text-left transition-colors outline-none focus-visible:ring-3"
+                              className="hover:text-foreground focus-visible:border-ring focus-visible:ring-ring/50 max-w-full rounded-sm text-left transition-colors outline-none focus-visible:ring-3"
                               onClick={(event) => {
                                 event.stopPropagation();
                                 onOpenPrompt(group.promptId);
                               }}
                             >
-                              <p className="font-medium">
+                              <p className="line-clamp-2 font-medium break-words">
                                 {group.promptExcerpt}
                               </p>
                               {visibleRunLabel ? (
@@ -229,19 +303,37 @@ export function RunsPage({
                           <TableCell>
                             <ProviderSummary
                               group={group}
+                              latestRetries={latestRetries}
                               onOpenRun={onOpenRun}
                             />
                           </TableCell>
-                          <TableCell className="text-right tabular-nums">
+                          <TableCell className="text-right tabular-nums @max-[52rem]:hidden">
                             {formatGroupRuntime(group)}
                           </TableCell>
                           <TableCell
-                            className="text-right tabular-nums"
+                            className="text-right tabular-nums @max-[52rem]:hidden"
                             aria-label={`${group.sourceCount} sources, ${group.citationCount} citations`}
                           >
                             {group.sourceCount} / {group.citationCount}
                           </TableCell>
-                          <TableCell className="text-right">
+                          <TableCell className="text-right @max-[52rem]:flex @max-[52rem]:flex-col @max-[52rem]:items-end">
+                            {retryable.length && onRetryRuns ? (
+                              <RowControl>
+                                <RetryButton
+                                  label={
+                                    retryable.length === 1
+                                      ? "Retry"
+                                      : `Retry ${retryable.length}`
+                                  }
+                                  description={`Retry ${retryable.map((run) => run.providerName).join(", ")} for ${group.promptExcerpt}`}
+                                  onRetry={() =>
+                                    onRetryRuns(
+                                      retryable.map((run) => run.runId)
+                                    )
+                                  }
+                                />
+                              </RowControl>
+                            ) : null}
                             <QueuedRunActions
                               group={group}
                               onCancelRuns={onCancelRuns}
@@ -266,7 +358,9 @@ function RunTimingTooltip({ group }: { group: RunGroupRow }) {
   const startDelayMs = Math.max(0, group.startedAt - group.queuedAt);
   const runtimeMs = getGroupRuntimeMs(group);
   const finishedAt =
-    typeof group.finishedAt === "number" ? group.finishedAt : undefined;
+    group.status === "running" || group.status === "queued"
+      ? undefined
+      : group.finishedAt;
   const totalMs =
     typeof finishedAt === "number"
       ? Math.max(0, finishedAt - group.queuedAt)
@@ -346,53 +440,90 @@ function TimingMetric({ label, value }: { label: string; value: string }) {
 
 function ProviderSummary({
   group,
+  latestRetries,
   onOpenRun,
 }: {
   group: RunGroupRow;
+  latestRetries: Map<Id<"promptRuns">, ProviderRun>;
   onOpenRun: (runId: Id<"promptRuns">) => void;
 }) {
   const summary = summarizeProviderStatuses(group.providers);
   const primaryRun = getPrimaryProviderRun(group.providers, summary.status);
+  const issues = group.providers.filter(needsRetry);
 
   return (
-    <RowControl>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            type="button"
-            variant={summary.variant}
-            size="sm"
-            disabled={!primaryRun}
-            aria-label={
-              primaryRun
-                ? `Open ${primaryRun.providerName} run`
-                : "No provider runs"
-            }
-            className="rounded-full"
-            onClick={() => {
-              if (primaryRun) {
-                onOpenRun(primaryRun.runId);
+    <div className="flex flex-col items-start gap-1">
+      <RowControl>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant={summary.variant}
+              size="sm"
+              disabled={!primaryRun}
+              aria-label={
+                primaryRun
+                  ? `Open ${primaryRun.providerName} run`
+                  : "No provider runs"
               }
+              className="rounded-full @max-[22rem]:px-1.5"
+              onClick={() => {
+                if (primaryRun) {
+                  onOpenRun(primaryRun.runId);
+                }
+              }}
+            >
+              <ProviderStatusIcon
+                status={summary.status}
+                data-icon="inline-start"
+              />
+              {group.providers.length > 1 && summary.status !== "success" ? (
+                <span className="tabular-nums">
+                  {countProviderStatus(group.providers, "success")}/
+                  {group.providers.length}{" "}
+                  <span className="@max-[22rem]:hidden">captured </span>·
+                </span>
+              ) : null}
+              <span>{summary.label}</span>
+              {primaryRun ? <ArrowUpRight data-icon="inline-end" /> : null}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent
+            side="bottom"
+            align="start"
+            sideOffset={6}
+            className="w-80 max-w-none p-2"
+          >
+            <ProviderStatusList providers={group.providers} />
+          </TooltipContent>
+        </Tooltip>
+      </RowControl>
+      {primaryRun && (primaryRun.attempt ?? 1) > 1 && !issues.length ? (
+        <span className="text-muted-foreground text-xs">
+          {primaryRun.providerName} · Attempt {primaryRun.attempt}
+        </span>
+      ) : null}
+      {issues.map((run) => {
+        const latest = latestRetries.get(run.retryOfRunId ?? run.runId);
+        const retry = latest?.runId !== run.runId ? latest : undefined;
+        return (
+          <button
+            key={String(run.runId)}
+            type="button"
+            className="text-muted-foreground hover:text-foreground max-w-64 text-left text-xs whitespace-normal hover:underline"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenRun(retry?.runId ?? run.runId);
             }}
           >
-            <ProviderStatusIcon
-              status={summary.status}
-              data-icon="inline-start"
-            />
-            {summary.label}
-            {primaryRun ? <ArrowUpRight data-icon="inline-end" /> : null}
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent
-          side="bottom"
-          align="start"
-          sideOffset={6}
-          className="w-80 max-w-none p-2"
-        >
-          <ProviderStatusList providers={group.providers} />
-        </TooltipContent>
-      </Tooltip>
-    </RowControl>
+            {run.providerName} ·{" "}
+            {retry
+              ? `Retry ${formatProviderStatus(retry.status).toLowerCase()}`
+              : (runIssue(run)?.label ?? formatProviderStatus(run.status))}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -683,15 +814,17 @@ function summarizeProviderStatuses(providers: ProviderRun[]): {
   variant: "secondary" | "destructive" | "outline";
 } {
   const failed = countProviderStatus(providers, "failed");
+  const blocked = countProviderStatus(providers, "blocked");
   if (failed > 0) {
     return {
-      label: countLabel(failed, "Error", "Errors"),
+      label: blocked
+        ? `${failed + blocked} issues`
+        : countLabel(failed, "Error", "Errors"),
       status: "failed",
       variant: "destructive",
     };
   }
 
-  const blocked = countProviderStatus(providers, "blocked");
   if (blocked > 0) {
     return {
       label: countLabel(blocked, "Blocked", "Blocked"),
@@ -808,6 +941,7 @@ function titleCase(value: string) {
 }
 
 function formatFreshness(timestamp: number) {
+  if (Date.now() - timestamp < 60_000) return "Just now";
   const minutes = Math.max(1, Math.round((Date.now() - timestamp) / 60000));
   if (minutes < 60) {
     return `${minutes}m ago`;

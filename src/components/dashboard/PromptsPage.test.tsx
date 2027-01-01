@@ -243,6 +243,71 @@ describe("PromptsPage", () => {
     expect(screen.queryByText("Success")).toBeNull();
   });
 
+  it("shows a single list for unassigned prompts and drops hidden selections", async () => {
+    const user = userEvent.setup();
+    const row = {
+      ...promptRow,
+      entityId: undefined,
+      entityName: undefined,
+      promptGroupId: undefined,
+      promptGroupName: undefined,
+    };
+    const props = defaultProps();
+    const { rerender } = renderWithTooltipProvider(
+      <PromptsPage
+        {...props}
+        rows={[
+          row,
+          { ...row, id: "prompt_2" as Id<"prompts">, excerpt: "Other tools" },
+        ]}
+        promptGroups={[]}
+      />
+    );
+    expect(screen.queryByText("Unassigned entity")).toBeNull();
+    expect(screen.queryByText("Ungrouped prompts")).toBeNull();
+    await user.click(
+      screen.getByRole("checkbox", { name: "Select all visible prompts" })
+    );
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    rerender(
+      <TooltipProvider>
+        <PromptsPage
+          {...props}
+          rows={[row]}
+          promptGroups={[]}
+          searchValue="Best"
+        />
+      </TooltipProvider>
+    );
+    expect(screen.getByText("1 selected")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Run selected" }));
+    expect(props.onTriggerSelectedNow).toHaveBeenCalledWith(
+      expect.objectContaining({ promptIds: [row.id] })
+    );
+    await user.click(screen.getByRole("button", { name: "Clear selection" }));
+    expect(screen.queryByText("1 selected")).toBeNull();
+  });
+
+  it("searches group names and provides a way to clear an empty search", async () => {
+    const user = userEvent.setup();
+    const onSearchValue = vi.fn();
+    renderWithTooltipProvider(
+      <PromptsPage
+        {...defaultProps()}
+        searchValue="missing"
+        onSearchValue={onSearchValue}
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Groups" }));
+    expect(
+      screen.getByText("No prompt groups match the current filters.")
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "Clear search and filters" })
+    );
+    expect(onSearchValue).toHaveBeenCalledWith("");
+  });
+
   it("filters prompts from the shared checkbox filter panel", async () => {
     const user = userEvent.setup();
 

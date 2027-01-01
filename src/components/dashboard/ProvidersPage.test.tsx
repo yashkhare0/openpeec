@@ -58,6 +58,37 @@ function renderProvidersPage(props: Partial<ProvidersPageProps> = {}) {
 }
 
 describe("ProvidersPage", () => {
+  it("allows saving a session for a blocked provider without claiming it is ready", async () => {
+    const user = userEvent.setup();
+    const onUpdateProvider = vi.fn();
+    renderProvidersPage({
+      providers: [
+        {
+          ...providers[0],
+          slug: "mistral",
+          name: "Le Chat",
+          latestStatus: "blocked",
+          sessionMode: "guest",
+        },
+      ],
+      onUpdateProvider,
+    });
+    expect(screen.getByText("Blocked")).toBeTruthy();
+    expect(screen.queryByText("Ready")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Open Le Chat session" })
+        .hasAttribute("disabled")
+    ).toBe(false);
+    await user.click(
+      screen.getByRole("switch", { name: "Use stored session for Le Chat" })
+    );
+    expect(onUpdateProvider).toHaveBeenCalledWith({
+      id: providers[0]._id,
+      sessionMode: "stored",
+    });
+  });
+
   it("keeps secondary provider details out of the table and on tooltip triggers", async () => {
     const user = userEvent.setup();
 
@@ -77,7 +108,7 @@ describe("ProvidersPage", () => {
     await user.unhover(unavailable);
 
     expect(
-      screen.getAllByRole("button", { name: "Ready: Deep link" }).length
+      screen.getAllByRole("button", { name: "Supported: Deep link" }).length
     ).toBeGreaterThan(0);
     expect(screen.getByText("Runner").className).toContain("underline");
   });

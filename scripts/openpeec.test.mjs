@@ -30,6 +30,19 @@ it("prints machine help and rejects ambiguous writes offline", async () => {
   expect(client).not.toHaveBeenCalled();
 });
 
+it("teaches landscape research in offline help and the guide", async () => {
+  const connect = vi.fn();
+  for (const args of [["--guide"], ["guide", "--json"]]) {
+    const result = await cli(args, connect);
+    expect(result.body.data.text).toContain("How do I turn a screen recording");
+    expect(result.body.data.text).toContain("2/8");
+  }
+  const topic = await cli(["landscape", "--help"], connect);
+  expect(topic.body.data.usage).toContain("--constraint");
+  expect(topic.body.data.description).toContain("without saving");
+  expect(connect).not.toHaveBeenCalled();
+});
+
 it("previews the exact selection without queuing a browser", async () => {
   const write = vi.fn();
   const read = vi

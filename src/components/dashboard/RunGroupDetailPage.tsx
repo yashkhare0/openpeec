@@ -35,6 +35,8 @@ import { cn } from "@/lib/utils";
 import { statusTone as toneClass, type StatusTone } from "@/lib/statusTone";
 import { clickableTableRowClassName } from "./components/InfoTooltip";
 import { InlineEmpty } from "./components/EmptyState";
+import { RetryButton } from "./components/RetryButton";
+import { needsRetry, runIssue } from "./run-issues";
 import { DashboardCardSkeleton } from "./components/LoadingState";
 
 type BrowserEngine = "playwright" | "camoufox" | "nodriver";
@@ -96,11 +98,13 @@ export function RunGroupDetailPage({
   loading = false,
   runGroupDetail,
   onOpenRun,
+  onRetryRuns,
   onOpenSourcesForPrompt,
 }: {
   loading?: boolean;
   runGroupDetail: RunGroupDetail | null | undefined;
   onOpenRun?: (runId: Id<"promptRuns">) => void;
+  onRetryRuns?: (runIds: Array<Id<"promptRuns">>) => Promise<void>;
   onOpenSourcesForPrompt?: (
     promptId: Id<"prompts">,
     promptExcerpt: string
@@ -142,8 +146,13 @@ export function RunGroupDetailPage({
   const promptText =
     runGroupDetail.prompt?.promptText ?? runGroupDetail.group.promptExcerpt;
   const showPromptText = promptText.trim() !== promptTitle.trim();
+  const retryable = runGroupDetail.runs.filter(needsRetry);
+  const captured = runGroupDetail.runs.filter(
+    (run) => run.status === "success"
+  ).length;
   const selectedRun =
     runGroupDetail.runs.find((run) => run._id === selectedRunId) ??
+    retryable[0] ??
     runGroupDetail.runs[0];
 
   return (
@@ -161,17 +170,29 @@ export function RunGroupDetailPage({
                 {promptText}
               </p>
             ) : null}
-            <Badge
-              variant="outline"
-              className={statusTone(runGroupDetail.group.status)}
-            >
-              {titleCase(runGroupDetail.group.status)}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant="outline"
+                className={statusTone(runGroupDetail.group.status)}
+              >
+                {titleCase(runGroupDetail.group.status)}
+              </Badge>
+              {onRetryRuns && retryable.length && runGroupDetail.prompt ? (
+                <RetryButton
+                  label={
+                    retryable.length === 1
+                      ? `Retry ${retryable[0].providerName}`
+                      : `Retry ${retryable.length} failed or blocked`
+                  }
+                  onRetry={() => onRetryRuns(retryable.map((run) => run._id))}
+                />
+              ) : null}
+            </div>
           </div>
           <div className="grid gap-x-6 gap-y-3 sm:grid-cols-4">
             <MetricTile
-              label="Providers"
-              value={String(runGroupDetail.group.providerCount)}
+              label="Responses captured"
+              value={`${captured} of ${runGroupDetail.group.providerCount}`}
             />
             <MetricTile
               label="Sources"
@@ -275,7 +296,9 @@ function ProviderComparison({
     promptExcerpt: string
   ) => void;
 }) {
-  const comparison = buildComparisonMetrics(runs);
+  const comparison = buildComparisonMetrics(
+    runs.filter((run) => run.status === "success")
+  );
 
   return (
     <Card>
@@ -298,7 +321,7 @@ function ProviderComparison({
       </CardHeader>
       <CardContent>
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(280px,0.8fr)]">
-          <Table className="table-fixed">
+          <Table className="min-w-[460px] table-fixed">
             <TableHeader>
               <TableRow>
                 <TableHead>Provider</TableHead>
@@ -311,6 +334,7 @@ function ProviderComparison({
               {runs.map((run) => {
                 const selected = selectedRun?._id === run._id;
                 const sourceCount = run.sourceCount ?? run.citations.length;
+                const issue = runIssue(run);
 
                 return (
                   <TableRow
@@ -332,7 +356,7 @@ function ProviderComparison({
                         {run.providerName}
                       </div>
                       <div className="text-muted-foreground truncate text-xs">
-                        {run.channelName ?? "Default channel"}
+                        {issue?.label ?? run.channelName ?? "Default channel"}
                       </div>
                     </TableCell>
                     <TableCell>
@@ -347,7 +371,7 @@ function ProviderComparison({
                       {formatRuntime(run)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {sourceCount}
+                      {run.status === "success" ? sourceCount : "—"}
                     </TableCell>
                   </TableRow>
                 );
@@ -498,14 +522,10 @@ function ResponseTextPanel({ run }: { run: ProviderRun }) {
   const [isExpanded, setIsExpanded] = useState(false);
   const content = run.responseText?.trim() || run.responseSummary?.trim();
 
-  if (!content) {
-    return <InlineEmpty text="No response text captured." />;
-  }
-
-  if (run.status === "blocked" || run.status === "failed") {
+  if (needsRetry(run)) {
+    const issue = runIssue(run);
     return (
       <section className="flex flex-col gap-2">
-        <p className="text-sm font-medium">Answer</p>
         <Alert
           variant={run.status === "failed" ? "destructive" : "default"}
           className={cn(
@@ -513,12 +533,32 @@ function ResponseTextPanel({ run }: { run: ProviderRun }) {
           )}
         >
           <AlertTriangleIcon />
-          <AlertTitle>{titleCase(run.status)}</AlertTitle>
-          <AlertDescription className="whitespace-pre-wrap">
-            {content}
+          <AlertTitle>{issue?.label ?? titleCase(run.status)}</AlertTitle>
+          <AlertDescription className="break-words whitespace-pre-wrap">
+            {issue?.hint ??
+              run.responseSummary ??
+              content ??
+              "No response was captured."}
+            {issue && content && content !== issue.label ? (
+              <p>{content}</p>
+            ) : null}
           </AlertDescription>
         </Alert>
       </section>
+    );
+  }
+
+  if (!content) {
+    return (
+      <InlineEmpty
+        text={
+          run.status === "queued"
+            ? "Waiting for a runner."
+            : run.status === "running"
+              ? "Waiting for the provider’s response."
+              : "No response text captured."
+        }
+      />
     );
   }
 

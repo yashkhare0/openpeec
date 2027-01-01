@@ -1,3 +1,5 @@
+import { ArrowRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Table,
@@ -24,11 +26,13 @@ import {
   DashboardTableCardSkeleton,
 } from "./components/LoadingState";
 import { TrendChart } from "./components/TrendChart";
+import type { RunStatusFilterValue } from "./run-status-filters";
+import { needsRetry } from "./run-issues";
 
 type Tone = "positive" | "negative" | "neutral";
 type TrendPoint = {
   label: string;
-  citation: number;
+  citation?: number;
   coverage: number;
 };
 
@@ -57,6 +61,9 @@ export function OverviewPage({
   overview,
   sources,
   recentRuns,
+  activeRunCount = 0,
+  onOpenRuns,
+  onOpenPrompts,
   onOpenRun,
   onOpenPrompt,
 }: {
@@ -66,6 +73,20 @@ export function OverviewPage({
   trend: TrendPoint[];
   overview:
     | {
+        providerComparison?: Array<{
+          provider: string;
+          attempts: number;
+          blocked: number;
+          failed: number;
+          runCount: number;
+          citationQuality?: number;
+        }>;
+        entityLeaderboard?: Array<{
+          name: string;
+          kind: string;
+          mentionCount: number;
+          responseCount: number;
+        }>;
         promptComparison: Array<{
           promptId: string;
           excerpt: string;
@@ -87,6 +108,9 @@ export function OverviewPage({
     avgQualityScore: number | undefined;
   }>;
   recentRuns: OverviewRun[];
+  activeRunCount?: number;
+  onOpenRuns?: (filters?: RunStatusFilterValue[]) => void;
+  onOpenPrompts?: () => void;
   onOpenRun?: (runId: string) => void;
   onOpenPrompt?: (promptId: string) => void;
 }) {
@@ -94,19 +118,136 @@ export function OverviewPage({
     return (
       <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
         <div className="px-4 lg:px-6">
-          <EmptyState
-            title="No response analytics yet"
-            description="Run prompt monitoring locally to capture real responses, cited sources, and brand/entity mentions."
-          />
+          {activeRunCount > 0 ? (
+            <EmptyState
+              title="Waiting for results"
+              description={`${activeRunCount} provider ${activeRunCount === 1 ? "run is" : "runs are"} queued or running. Results will appear here automatically.`}
+              actionLabel="Track runs"
+              onAction={onOpenRuns ? () => onOpenRuns() : undefined}
+            />
+          ) : (
+            <EmptyState
+              title="No recent results"
+              description="Choose a longer reporting period to see older results, or run a prompt to collect new answers."
+              actionLabel="Open prompts"
+              onAction={onOpenPrompts}
+            />
+          )}
         </div>
       </div>
     );
   }
 
+  const recentIssues = recentRuns.slice(0, 4).filter(needsRetry).length;
+  const providers =
+    overview?.providerComparison?.filter((row) => row.attempts > 0) ?? [];
+  const answers = providers.reduce((sum, row) => sum + row.runCount, 0);
+  const leaders = overview?.entityLeaderboard ?? [];
   return (
     <div className="flex flex-col gap-4 py-4 md:gap-6 md:py-6">
       <div className="space-y-4 px-4 lg:px-6">
         <KpiCards kpis={kpis} loading={loading} />
+
+        {!loading && providers.length > 0 && (
+          <div className="grid gap-4 xl:grid-cols-2">
+            <Card className="min-w-0 shadow-none">
+              <CardHeader>
+                <CardTitle>Provider results</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Provider</TableHead>
+                      <TableHead className="text-right">
+                        Answers / runs
+                      </TableHead>
+                      <TableHead className="text-right">Blocked</TableHead>
+                      <TableHead className="text-right">Failed</TableHead>
+                      <TableHead className="text-right">
+                        Citation score
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {providers.map((row) => (
+                      <TableRow key={row.provider} className="tabular-nums">
+                        <TableCell className="font-medium">
+                          {row.provider}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {row.runCount} / {row.attempts}
+                        </TableCell>
+                        <TableCell
+                          className={cn(
+                            "text-right",
+                            row.blocked > 0 && "text-warning"
+                          )}
+                        >
+                          {row.blocked}
+                        </TableCell>
+                        <TableCell
+                          className={cn(
+                            "text-right",
+                            row.failed > 0 && "text-destructive"
+                          )}
+                        >
+                          {row.failed}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {row.citationQuality === undefined
+                            ? "—"
+                            : Math.round(row.citationQuality)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+            <Card className="min-w-0 shadow-none">
+              <CardHeader>
+                <CardTitle>Most mentioned</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {leaders.length ? (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Entity</TableHead>
+                        <TableHead className="text-right">Mentions</TableHead>
+                        <TableHead className="text-right">Answers</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {leaders.slice(0, 5).map((row, index) => (
+                        <TableRow key={index} className="tabular-nums">
+                          <TableCell className="font-medium wrap-anywhere whitespace-normal">
+                            {row.name}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {row.mentionCount}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {row.responseCount} / {answers}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                ) : (
+                  <InlineEmpty
+                    text={
+                      answers
+                        ? "No mentions available yet. Open an answer to check its analysis."
+                        : "No answers captured in this period."
+                    }
+                  />
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
 
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
           <TrendChart trend={trend} loading={loading} />
@@ -264,8 +405,31 @@ export function OverviewPage({
           />
         ) : (
           <Card className="shadow-none">
-            <CardHeader>
+            <CardHeader className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle>Recent runs</CardTitle>
+              {onOpenRuns ? (
+                <div className="flex flex-wrap gap-2">
+                  {recentIssues > 0 ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onOpenRuns(["failed", "blocked"])}
+                    >
+                      Review failed or blocked
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => onOpenRuns()}
+                  >
+                    {activeRunCount
+                      ? `Track runs (${activeRunCount} active)`
+                      : "View runs"}
+                    <ArrowRight data-icon="inline-end" />
+                  </Button>
+                </div>
+              ) : null}
             </CardHeader>
             <CardContent>
               {recentRuns.length === 0 ? (
@@ -397,6 +561,7 @@ function formatRuntime(
 const RUN_STATUS_TO_TONE: Record<string, StatusTone> = {
   success: "success",
   failed: "danger",
+  blocked: "warning",
   running: "info",
   queued: "warning",
 };

@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "http";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
+import { growthMiddleware } from "./scripts/growth/http.mjs";
 
 function contentTypeFor(filePath: string) {
   const ext = path.extname(filePath).toLowerCase();
@@ -90,6 +91,16 @@ function localProviderSessionApi(): Plugin {
       engine: "camoufox",
       storageStatePath: "runner/camoufox.storage-state.json",
     },
+    mistral: {
+      url: "https://chat.mistral.ai/chat",
+      engine: "camoufox",
+      storageStatePath: "runner/mistral.storage-state.json",
+    },
+    "google-ai-mode": {
+      url: "https://www.google.com/",
+      engine: "camoufox",
+      storageStatePath: "runner/google-ai-mode.storage-state.json",
+    },
   };
 
   return {
@@ -99,6 +110,18 @@ function localProviderSessionApi(): Plugin {
         void (async () => {
           if (req.method !== "POST") {
             sendJson(res, 405, { error: "Method not allowed" });
+            return;
+          }
+          if (
+            !req.headers.host ||
+            req.headers.origin !== `http://${req.headers.host}` ||
+            !/^(?:localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(
+              req.headers.host
+            )
+          ) {
+            sendJson(res, 403, {
+              error: "Open the dashboard on localhost to manage sessions.",
+            });
             return;
           }
 
@@ -111,11 +134,15 @@ function localProviderSessionApi(): Plugin {
             return;
           }
 
-          const providerSlug = body.providerSlug ?? "openai";
-          const defaults = providerDefaults[providerSlug];
+          const providerSlug = body?.providerSlug ?? "openai";
+          const defaults =
+            typeof providerSlug === "string" &&
+            Object.prototype.hasOwnProperty.call(providerDefaults, providerSlug)
+              ? providerDefaults[providerSlug]
+              : undefined;
           if (!defaults) {
             sendJson(res, 400, {
-              error: "Only OpenAI session windows are supported in v0",
+              error: "This provider does not support local sessions.",
             });
             return;
           }
@@ -156,6 +183,9 @@ function localProviderSessionApi(): Plugin {
           });
           child.unref();
           sessionProcesses.set(providerSlug, child);
+          child.once("error", () => {
+            sessionProcesses.delete(providerSlug);
+          });
           child.once("exit", () => {
             sessionProcesses.delete(providerSlug);
           });
@@ -184,6 +214,14 @@ const dockerWatchIgnored = inDocker
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [
+    {
+      name: "openpeec-local-growth",
+      configureServer(server) {
+        server.middlewares.use("/local-growth", (req, res) => {
+          void growthMiddleware(req, res);
+        });
+      },
+    },
     tailwindcss(),
     react(),
     serveRunnerArtifacts(),
@@ -196,6 +234,18 @@ export default defineConfig({
   },
   server: {
     port: 5999,
+    fs: {
+      deny: [
+        ".env",
+        ".env.*",
+        "*.{crt,pem}",
+        "**/.git/**",
+        "**/.convex/**",
+        "**/.codex-temp/**",
+        "**/*.storage-state.json*",
+        "**/runner/profiles/**",
+      ],
+    },
     watch: {
       ...(inDocker
         ? {
@@ -216,6 +266,8 @@ export default defineConfig({
         "**/progress.md",
         "**/task_plan.md",
         "**/runner/artifacts/**",
+        "**/*.storage-state.json*",
+        "**/.codex-temp/**",
         "**/.convex",
         "**/.convex/**",
         "**/runner/.venv-*",
